@@ -17,7 +17,8 @@ ANN = [
     {"id": 4, "title": "蜜罐来啦！", "content": "3min内领取封禁 ZZZZZZ111111", "created_at": cn_str(300)},
     {"id": 5, "title": "纯数字", "content": "123456789012", "created_at": cn_str(300)},
 ]
-STATE = {"redeemed": [], "login": 0, "checked": False, "checkin_calls": 0}
+STATE = {"redeemed": [], "login": 0, "checked": False, "checkin_calls": 0,
+         "force_already_400": False}
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -36,7 +37,8 @@ class H(BaseHTTPRequestHandler):
             self._send(200 if STATE["login"] else 401, {
                 "ok": bool(STATE["login"]),
                 "checkin_enabled": True,
-                "checked_in_today": STATE["checked"],
+                # force_already_400 模拟字段未刷新但服务端已签的竞态
+                "checked_in_today": STATE["checked"] and not STATE["force_already_400"],
                 "checkin_points": 5,
             })
         else:
@@ -52,6 +54,9 @@ class H(BaseHTTPRequestHandler):
             self._send(200, {"points": 10})
         elif self.path.startswith("/api/account/checkin"):
             assert body == "", "checkin must be a bodyless POST like the frontend"
+            if STATE["force_already_400"]:
+                self._send(400, {"detail": "今日已签到"})
+                return
             STATE["checkin_calls"] += 1
             STATE["checked"] = True
             self._send(200, {"points": 5, "credits": STATE["checkin_calls"] * 5})
@@ -99,6 +104,14 @@ d3 = invoke()
 print("run3:", json.dumps(d3, ensure_ascii=False))
 assert d3["checkin"] is None, "窗口外不签到"
 assert d3["targets"] == 1, "窗口外兑换逻辑不受影响"
+
+# 第 4 次：竞态——me 显示未签，但服务端返回 400 已签到 -> 按幂等成功处理
+run_once.CHECKIN_HOURS = str(time.gmtime().tm_hour)
+STATE["force_already_400"] = True
+d4 = invoke()
+print("run4:", json.dumps(d4, ensure_ascii=False))
+assert d4["checkin"] == {"attempted": True, "ok": True, "reason": "already_server"}, \
+    "服务端 400 已签到应按幂等成功处理"
 
 srv.shutdown()
 print("ALL PASS")

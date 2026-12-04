@@ -5,7 +5,7 @@
 签到：每天在若干 UTC 小时的前 10 分钟内尝试，服务端按 checked_in_today 幂等。
 无本地状态文件：靠 created_at 时间窗判定，天然幂等抗重复触发。
 """
-import sys, os, json, re, time, calendar, http.cookiejar, urllib.request
+import sys, os, json, re, time, calendar, http.cookiejar, urllib.request, urllib.error
 
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
@@ -81,8 +81,12 @@ def post(op, path, obj=None, timeout=20):
     else:
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(BASE + path, data=data, headers=headers, method="POST")
-    with op.open(req, timeout=timeout) as r:
-        return r.status, r.read().decode("utf-8", "replace")
+    try:
+        with op.open(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        # 4xx/5xx 也把状态码+body 交回调用方判定（签到 400=已签幂等）
+        return e.code, e.read().decode("utf-8", "replace")
 
 
 def do_checkin(op):
@@ -92,18 +96,16 @@ def do_checkin(op):
         if st != 200 or "未登录" in me_body:
             return {"attempted": False, "reason": "not_logged_in"}
         me = json.loads(me_body)
-        dbg = {"checkin_enabled": me.get("checkin_enabled"),
-               "checked_in_today": me.get("checked_in_today"),
-               "checkin_points": me.get("checkin_points")}
-        print("DEBUG me checkin fields: " + json.dumps(dbg, ensure_ascii=False))
         if me.get("checkin_enabled", True) is False:
             return {"attempted": False, "reason": "disabled"}
-        # TEMP: 忽略 already 强制打一次，验证真实 checkin API 语义
+        if me.get("checked_in_today", False):
+            return {"attempted": False, "reason": "already"}
         st, rb = post(op, "/api/account/checkin")
         d = json.loads(rb) if rb else {}
-        return {"attempted": True, "ok": st == 200, "status": st,
-                "was_already": bool(me.get("checked_in_today", False)),
-                "resp": (rb or "")[:200],
+        # 服务端偶发竞态：字段未刷新但已签到，400 也按幂等处理，不算失败
+        if st == 400 and ("已签" in rb or "重复" in rb or "checked" in rb.lower()):
+            return {"attempted": True, "ok": True, "reason": "already_server"}
+        return {"attempted": True, "ok": st == 200,
                 "points": d.get("points"), "credits": d.get("credits")}
     except Exception as e:
         return {"attempted": True, "ok": False, "error": str(e)[:160]}
