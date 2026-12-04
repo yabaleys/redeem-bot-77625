@@ -92,13 +92,18 @@ def do_checkin(op):
         if st != 200 or "未登录" in me_body:
             return {"attempted": False, "reason": "not_logged_in"}
         me = json.loads(me_body)
+        dbg = {"checkin_enabled": me.get("checkin_enabled"),
+               "checked_in_today": me.get("checked_in_today"),
+               "checkin_points": me.get("checkin_points")}
+        print("DEBUG me checkin fields: " + json.dumps(dbg, ensure_ascii=False))
         if me.get("checkin_enabled", True) is False:
             return {"attempted": False, "reason": "disabled"}
-        if me.get("checked_in_today", False):
-            return {"attempted": False, "reason": "already"}
+        # TEMP: 忽略 already 强制打一次，验证真实 checkin API 语义
         st, rb = post(op, "/api/account/checkin")
         d = json.loads(rb) if rb else {}
-        return {"attempted": True, "ok": st == 200,
+        return {"attempted": True, "ok": st == 200, "status": st,
+                "was_already": bool(me.get("checked_in_today", False)),
+                "resp": (rb or "")[:200],
                 "points": d.get("points"), "credits": d.get("credits")}
     except Exception as e:
         return {"attempted": True, "ok": False, "error": str(e)[:160]}
