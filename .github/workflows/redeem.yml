@@ -5,7 +5,16 @@ name: 77625 auto redeem
 on:
   schedule:
     - cron: "*/5 * * * *"   # UTC
-  workflow_dispatch:        # 允许手动点一次测试
+  workflow_dispatch:        # 外部定时器 / 手动触发；可传 inputs 临时改签到窗口
+    inputs:
+      checkin_hours:
+        description: "Override checkin UTC hours (comma separated); blank = default"
+        required: false
+        default: ""
+      checkin_min:
+        description: "Override checkin window minutes; blank = default"
+        required: false
+        default: ""
 
 concurrency:
   group: redeem-77625
@@ -26,8 +35,8 @@ jobs:
           REDEEM_BASE: https://ly.77625.xyz
           REDEEM_DELAY: "190"
           REDEEM_WINDOW: "900"
-          CHECKIN_UTC_HOURS: "0,6,12"   # 北京 08/14/20 点附近
-          CHECKIN_WINDOW_MIN: "10"      # 每窗前 10 分钟，服务端按日幂等
+          # 默认北京时间 00:01 / 12:00 / 20:00
+          # = UTC 16 / 4 / 12 点的头 10 分钟（00:01 落在 00:00-00:09 内）
+          CHECKIN_UTC_HOURS: ${{ inputs.checkin_hours || '16,4,12' }}
+          CHECKIN_WINDOW_MIN: ${{ inputs.checkin_min || '10' }}
         run: python run_once.py
-
-# schedule wake 20261204-110255
