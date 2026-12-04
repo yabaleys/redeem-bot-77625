@@ -27,3 +27,5 @@ jobs:
           REDEEM_DELAY: "190"
           REDEEM_WINDOW: "900"
         run: python run_once.py
+
+# schedule wake 20261204-110255
