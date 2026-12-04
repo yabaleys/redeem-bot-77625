@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""本地假站点端到端验证 run_once.py：只兑时间窗内的非蜜罐非纯数字码。"""
+"""本地假站点端到端验证 run_once.py：兑换时间窗/蜜罐过滤 + 签到触发/幂等/窗口外不签。"""
 import sys, os, json, time, io, contextlib, threading
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
@@ -17,7 +17,7 @@ ANN = [
     {"id": 4, "title": "蜜罐来啦！", "content": "3min内领取封禁 ZZZZZZ111111", "created_at": cn_str(300)},
     {"id": 5, "title": "纯数字", "content": "123456789012", "created_at": cn_str(300)},
 ]
-STATE = {"redeemed": [], "login": 0}
+STATE = {"redeemed": [], "login": 0, "checked": False, "checkin_calls": 0}
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -33,7 +33,12 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/api/public/announcements"):
             self._send(200, {"announcements": ANN})
         elif self.path.startswith("/api/auth/me"):
-            self._send(200 if STATE["login"] else 401, {"ok": bool(STATE["login"])})
+            self._send(200 if STATE["login"] else 401, {
+                "ok": bool(STATE["login"]),
+                "checkin_enabled": True,
+                "checked_in_today": STATE["checked"],
+                "checkin_points": 5,
+            })
         else:
             self._send(404, {})
     def do_POST(self):
@@ -45,6 +50,11 @@ class H(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/account/redeem"):
             STATE["redeemed"].append(json.loads(body)["code"])
             self._send(200, {"points": 10})
+        elif self.path.startswith("/api/account/checkin"):
+            assert body == "", "checkin must be a bodyless POST like the frontend"
+            STATE["checkin_calls"] += 1
+            STATE["checked"] = True
+            self._send(200, {"points": 5, "credits": STATE["checkin_calls"] * 5})
         else:
             self._send(404, {})
 
@@ -57,16 +67,38 @@ os.environ["REDEEM_USER"] = "testuser"
 os.environ["REDEEM_PASS"] = "testpass"
 os.environ["REDEEM_DELAY"] = "190"
 os.environ["REDEEM_WINDOW"] = "900"
+# 让当前 UTC 小时永远落在签到窗口内（CHECKIN_MIN=60 => 任意分钟命中）
+os.environ["CHECKIN_UTC_HOURS"] = str(time.gmtime().tm_hour)
+os.environ["CHECKIN_WINDOW_MIN"] = "60"
 
 import run_once
-buf = io.StringIO()
-with contextlib.redirect_stdout(buf):
-    run_once.main()
-out = buf.getvalue()
-srv.shutdown()
 
-print("output:", out.strip())
-print("redeemed:", STATE["redeemed"])
+def invoke():
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        run_once.main()
+    return json.loads(buf.getvalue().strip())
+
+# 第 1 次：未签到 + 窗口内 -> 应签到成功，且只兑目标码
+d1 = invoke()
+print("run1:", json.dumps(d1, ensure_ascii=False))
+assert d1["targets"] == 1, "应识别 1 个目标公告"
+assert d1["checkin"]["attempted"] is True and d1["checkin"]["ok"] is True, "窗口内应成功签到"
+assert STATE["checkin_calls"] == 1
 assert STATE["redeemed"] == ["ABCDEFGH1234"], "只应兑换窗口内、非蜜罐、非纯数字的那一码"
-assert '"targets": 1' in out, "应识别 1 个目标公告"
+
+# 第 2 次：服务端已签到 -> 不应再 POST
+d2 = invoke()
+print("run2:", json.dumps(d2, ensure_ascii=False))
+assert d2["checkin"] == {"attempted": False, "reason": "already"}, "已签到应跳过"
+assert STATE["checkin_calls"] == 1, "已签到不得重复 POST"
+
+# 第 3 次：模拟不在签到窗口 -> checkin 为 None，兑换照常
+run_once.CHECKIN_HOURS = "-1"
+d3 = invoke()
+print("run3:", json.dumps(d3, ensure_ascii=False))
+assert d3["checkin"] is None, "窗口外不签到"
+assert d3["targets"] == 1, "窗口外兑换逻辑不受影响"
+
+srv.shutdown()
 print("ALL PASS")

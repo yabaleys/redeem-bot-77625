@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""77625 公告兑换码自动兑换 - 单次运行版（GitHub Actions 用）。
+"""77625 公告兑换码自动兑换 + 每日签到 - 单次运行版（GitHub Actions 用）。
 每次触发跑一遍：拉公告 -> 只对发布时间在 [延迟, 延迟+窗口] 内的非蜜罐公告兑换。
+签到：每天在若干 UTC 小时的前 10 分钟内尝试，服务端按 checked_in_today 幂等。
 无本地状态文件：靠 created_at 时间窗判定，天然幂等抗重复触发。
 """
 import sys, os, json, re, time, calendar, http.cookiejar, urllib.request
@@ -16,6 +17,11 @@ USER = os.environ.get("REDEEM_USER", "")
 PASS = os.environ.get("REDEEM_PASS", "")
 TZ8 = 8 * 3600
 UA = {"User-Agent": "redeem-gh/1.0", "Content-Type": "application/json"}
+
+# 签到尝试窗口：UTC 小时列表 + 该小时前 N 分钟。默认 UTC 0/6/12 点前 10 分钟
+# = 北京 08:00/14:00/20:00 附近，三个窗口互相兜底，服务端 checked_in_today 幂等。
+CHECKIN_HOURS = os.environ.get("CHECKIN_UTC_HOURS", "0,6,12")
+CHECKIN_MIN = int(os.environ.get("CHECKIN_WINDOW_MIN", "10"))
 
 CODE_RE = re.compile(r"\b[A-Z0-9]{12}\b")
 HP_KEYS = ("蜜罐", "封禁", "3min", "3分钟", "3 min", "机器人", "反机器人")
@@ -45,6 +51,16 @@ def is_honeypot(a):
     return any(k in text for k in HP_KEYS)
 
 
+def in_checkin_window(now):
+    t = time.gmtime(now)
+    hours = set()
+    for x in CHECKIN_HOURS.split(","):
+        x = x.strip()
+        if x.lstrip("-").isdigit():
+            hours.add(int(x))
+    return t.tm_hour in hours and t.tm_min < CHECKIN_MIN
+
+
 def opener():
     cj = http.cookiejar.CookieJar()
     return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
@@ -55,16 +71,43 @@ def get(op, path, timeout=20):
         return r.status, r.read().decode("utf-8", "replace")
 
 
-def post(op, path, obj, timeout=20):
-    data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, headers=UA)
+def post(op, path, obj=None, timeout=20):
+    """obj=None -> 无 body 的 POST（与前端 API.post('/api/account/checkin') 一致：
+    body 为 undefined 时不设 content-type、不带 body）。obj 为 dict 则发 JSON。"""
+    headers = dict(UA)
+    if obj is None:
+        headers.pop("Content-Type", None)
+        req = urllib.request.Request(BASE + path, headers=headers, method="POST")
+    else:
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(BASE + path, data=data, headers=headers, method="POST")
     with op.open(req, timeout=timeout) as r:
         return r.status, r.read().decode("utf-8", "replace")
+
+
+def do_checkin(op):
+    """签到窗口内调用；返回状态字典，任何异常都吞掉不影响兑换。"""
+    try:
+        st, me_body = get(op, "/api/auth/me")
+        if st != 200 or "未登录" in me_body:
+            return {"attempted": False, "reason": "not_logged_in"}
+        me = json.loads(me_body)
+        if me.get("checkin_enabled", True) is False:
+            return {"attempted": False, "reason": "disabled"}
+        if me.get("checked_in_today", False):
+            return {"attempted": False, "reason": "already"}
+        st, rb = post(op, "/api/account/checkin")
+        d = json.loads(rb) if rb else {}
+        return {"attempted": True, "ok": st == 200,
+                "points": d.get("points"), "credits": d.get("credits")}
+    except Exception as e:
+        return {"attempted": True, "ok": False, "error": str(e)[:160]}
 
 
 def main():
     now = int(time.time())
     op = opener()
+    result = {"now": now, "targets": 0, "redeemed": [], "checkin": None}
 
     st, body = get(op, "/api/public/announcements")
     if st != 200:
@@ -81,9 +124,11 @@ def main():
             codes = extract_codes(a.get("content", ""))
             if codes and not is_honeypot(a):
                 targets.append((a.get("id"), age, codes))
+    result["targets"] = len(targets)
 
-    if not targets:
-        print(json.dumps({"now": now, "targets": 0, "redeemed": []}, ensure_ascii=False))
+    win = in_checkin_window(now)
+    if not targets and not win:
+        print(json.dumps(result, ensure_ascii=False))
         return
 
     if not USER or not PASS:
@@ -94,7 +139,9 @@ def main():
     if st != 200 or "未登录" in me:
         raise RuntimeError("登录失败")
 
-    redeemed = []
+    if win:
+        result["checkin"] = do_checkin(op)
+
     for aid, age, codes in targets:
         for c in codes:
             rec = {"announcement": aid, "code": c[:4] + "...", "age_sec": age}
@@ -103,9 +150,9 @@ def main():
                 rec.update({"status": st, "body": rbody[:160]})
             except Exception as e:
                 rec["error"] = str(e)[:160]
-            redeemed.append(rec)
+            result["redeemed"].append(rec)
 
-    print(json.dumps({"now": now, "targets": len(targets), "redeemed": redeemed}, ensure_ascii=False))
+    print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":

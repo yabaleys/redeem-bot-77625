@@ -11,7 +11,14 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 
 1. **cron-job.org**：免费外部定时器，每分钟打一次 GitHub 的 dispatch API（jobId `9005874`）。
 2. **GitHub Actions**：收到 dispatch 就跑一次脚本。仓库 `Mayrainyuedan/redeem-bot-77625`（private）。
-3. **run_once.py**：拉 `/api/public/announcements`，找出发布后 190~1090 秒的非蜜罐公告码，登录后逐个 `POST /api/account/redeem`。
+3. **run_once.py**：拉 `/api/public/announcements`，找出发布后 190~1090 秒的非蜜罐公告码，登录后逐个 `POST /api/account/redeem`；并在签到窗口内 `POST /api/account/checkin` 领每日签到积分。
+
+## 自动签到
+
+- 站点有每日签到：`POST /api/account/checkin`（无 body），返回 `{points, credits}`。服务端按 `checked_in_today` 幂等，重复打卡不会重复加积分。
+- 每天在 **北京 08:00 / 14:00 / 20:00 各试一次**（对应 workflow 里 `CHECKIN_UTC_HOURS=0,6,12`、`CHECKIN_WINDOW_MIN=10`，即每个窗口前 10 分钟内触发）。三个窗口互相兜底，任一成功当天就不再重复 POST。
+- 签到前先 `GET /api/auth/me` 检查 `checkin_enabled` 和 `checked_in_today`：已签到直接跳过，不打卡。
+- 想改签到时间：编辑 `.github/workflows/redeem.yml` 里的 `CHECKIN_UTC_HOURS`（UTC 小时，逗号分隔）和 `CHECKIN_WINDOW_MIN`（窗口分钟数），push 即生效。
 
 ## 为什么绕了这么大一圈
 
