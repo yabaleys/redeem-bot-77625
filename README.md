@@ -5,44 +5,57 @@
 ## 为什么不用 Cloudflare 了
 这台 CF 账号的 Workers 环境是坏的：cron 派发前就抛 `internal error`（连只有一行代码的最小 worker 也复现），workers.dev 子域一直返回 "There is nothing here yet" 占位页，部署报成功但路由不生效。换 GitHub，cron 成熟稳定。
 
-## 部署（照抄，共 9 条命令）
+## gh 已装好但当前 PATH 没刷新
+gh 装在 `C:\Program Files\GitHub CLI\gh.exe`，但新开的 PowerShell 仍认不出 `gh`。所以下面命令一律用**完整路径** `& "C:\Program Files\GitHub CLI\gh.exe"`，保证能跑。想恢复简短的 `gh`：重开一次全新的 PowerShell 窗口，或把 `C:\Program Files\GitHub CLI` 加进用户 PATH 后重开。
 
-在 PowerShell 里逐条回车。**把 `YOUR_REPO_NAME` 换成你新建的仓库名**（如 `redeem-bot`）。
+## 部署（照抄）
 
-### 第 1 步：建仓库并推代码（4 条）
+把 `YOUR_REPO_NAME` 换成你要新建的仓库名（如 `redeem-bot`），`YOUR_USERNAME` 换成你的 GitHub 用户名。所有命令在 `github` 目录下跑。
+
+### 第 0 步：确认上一次的 commit 成功了
 
 ```powershell
 cd "C:\Users\BXian\Documents\deepseek-harness\default-workspace\redeem-bot\github"
-git init
-git add .
-git commit -m "init redeem bot"
-gh repo create YOUR_REPO_NAME --private --source=. --remote=origin --push
+git log --oneline
 ```
 
-第 4 条会弹浏览器让你登录 GitHub；第一次用 gh 会问几个选项，全选默认回车即可。若 `gh` 未安装，先跑 `winget install --id GitHub.cli` 再回来。
+看到 `init redeem bot` 就行。若报 `nothing to commit`，说明已提交过，跳过。
 
-### 第 2 步：配账号密码（2 条，密码屏幕不回显是正常的）
+### 第 1 步：登录 GitHub（一次）
 
 ```powershell
-gh secret set REDEEM_USER --repo YOUR_USERNAME/YOUR_REPO_NAME
-gh secret set REDEEM_PASS --repo YOUR_USERNAME/YOUR_REPO_NAME
+& "C:\Program Files\GitHub CLI\gh.exe" auth login
 ```
 
-`YOUR_USERNAME` 换成你的 GitHub 用户名。第一条提示输入站点**用户名**，第二条输入**密码**。
+依次选：`GitHub.com` → `HTTPS` → `Login with a web browser`，复制它给的一次性码，在弹出的浏览器粘贴授权。
 
-### 第 3 步：启用 Actions 的读写权限并手动测试一次（3 条）
+### 第 2 步：建仓库并推代码
 
 ```powershell
-gh repo edit YOUR_USERNAME/YOUR_REPO_NAME --enable-actions
-gh workflow run "77625 auto redeem" --repo YOUR_USERNAME/YOUR_REPO_NAME
-gh run watch --repo YOUR_USERNAME/YOUR_REPO_NAME
+& "C:\Program Files\GitHub CLI\gh.exe" repo create YOUR_REPO_NAME --private --source=. --remote=origin --push
 ```
 
-`gh run watch` 会实时刷日志，看到 `Run redeem` 步骤打印 `{"now":...,"targets":0,...}` 或兑换结果就说明通了。按 `Ctrl+C` 退出 watch。
+### 第 3 步：配站点账号密码（屏幕不回显是正常的）
+
+```powershell
+& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER --repo YOUR_USERNAME/YOUR_REPO_NAME
+& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS --repo YOUR_USERNAME/YOUR_REPO_NAME
+```
+
+第一条提示输入站点**用户名**，第二条输入**密码**。
+
+### 第 4 步：手动测试一次
+
+```powershell
+& "C:\Program Files\GitHub CLI\gh.exe" workflow run "77625 auto redeem" --repo YOUR_USERNAME/YOUR_REPO_NAME
+& "C:\Program Files\GitHub CLI\gh.exe" run watch --repo YOUR_USERNAME/YOUR_REPO_NAME
+```
+
+私仓的 Actions 默认就是启用的，不用额外开。`gh run watch` 会实时刷日志，看到 `Run redeem` 步骤打印 `{"now":...,"targets":0,"redeemed":[]}` 或兑换结果就通了。按 `Ctrl+C` 退出 watch。
 
 ## 验证
 - 打开 `https://github.com/YOUR_USERNAME/YOUR_REPO_NAME/actions`，能看到每 5 分钟一次的 `77625 auto redeem` 记录。
-- 想立刻手动触发：点 `Run workflow`，或在本地跑上面第 3 步的第 2 条命令。
+- 想立刻手动触发：点页面上的 `Run workflow`，或重跑第 4 步的命令。
 
 ## 安全设计（为什么不会被蜜罐封）
 - 站点公告 id=39「蜜罐来啦！」写明：3 分钟内领此码的账号立刻封禁。标题/正文含"蜜罐/封禁/3min/机器人"的公告直接跳过。
