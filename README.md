@@ -16,7 +16,8 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 ## 自动签到
 
 - 站点有每日签到：`POST /api/account/checkin`（无 body），返回 `{points, credits}`。服务端按 `checked_in_today` 幂等，重复打卡不会重复加积分。
-- 每天在 **北京 08:00 / 14:00 / 20:00 各试一次**（对应 workflow 里 `CHECKIN_UTC_HOURS=0,6,12`、`CHECKIN_WINDOW_MIN=10`，即每个窗口前 10 分钟内触发）。三个窗口互相兜底，任一成功当天就不再重复 POST。
+- 每天在 **北京 00:01 / 12:00 / 20:00 各试一次**（对应 workflow 里 `CHECKIN_UTC_HOURS=16,4,12`、`CHECKIN_WINDOW_MIN=10`，即每个窗口头 10 分钟内触发；00:01 落在 00:00–00:09 窗内）。三个窗口互相兜底，任一成功当天就不再重复 POST。
+- 想立刻补签一次（不等窗口）：带 inputs 打 dispatch，把 `checkin_hours` 设成全部小时、`checkin_min=60` 即可强制进窗；脚本会查 `checked_in_today`，已签则跳过。
 - 签到前先 `GET /api/auth/me` 检查 `checkin_enabled` 和 `checked_in_today`：已签到直接跳过，不打卡。
 - 想改签到时间：编辑 `.github/workflows/redeem.yml` 里的 `CHECKIN_UTC_HOURS`（UTC 小时，逗号分隔）和 `CHECKIN_WINDOW_MIN`（窗口分钟数），push 即生效。
 
