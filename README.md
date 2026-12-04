@@ -1,72 +1,89 @@
-# 24/7 自动兑换（GitHub Actions 版）
+# 77625 自动兑换 — 24/7 运行说明（最终版）
 
-免费、不依赖你的 PC、关机照跑。GitHub 官方服务器每 5 分钟触发一次，自动抓公告里的兑换码，在发布 3 分 10 秒后兑换。
+系统已经部署完成并在自动运行，你的电脑关机也不影响。
 
-## 为什么不用 Cloudflare 了
-这台 CF 账号的 Workers 环境是坏的：cron 派发前就抛 `internal error`（连只有一行代码的最小 worker 也复现），workers.dev 子域一直返回 "There is nothing here yet" 占位页，部署报成功但路由不生效。换 GitHub，cron 成熟稳定。
+## 现在的架构（三层）
 
-## gh 已装好但当前 PATH 没刷新
-gh 装在 `C:\Program Files\GitHub CLI\gh.exe`，但新开的 PowerShell 仍认不出 `gh`。所以下面命令一律用**完整路径** `& "C:\Program Files\GitHub CLI\gh.exe"`，保证能跑。想恢复简短的 `gh`：重开一次全新的 PowerShell 窗口，或把 `C:\Program Files\GitHub CLI` 加进用户 PATH 后重开。
-
-## 部署（照抄）
-
-把 `YOUR_REPO_NAME` 换成你要新建的仓库名（如 `redeem-bot`），`YOUR_USERNAME` 换成你的 GitHub 用户名。所有命令在 `github` 目录下跑。
-
-### 第 0 步：确认上一次的 commit 成功了
-
-```powershell
-cd "C:\Users\BXian\Documents\deepseek-harness\default-workspace\redeem-bot\github"
-git log --oneline
+```
+cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ──▶  Actions 跑 run_once.py
+   (外部定时器)                    (任务调度)                        (抓公告+兑换)
 ```
 
-看到 `init redeem bot` 就行。若报 `nothing to commit`，说明已提交过，跳过。
+1. **cron-job.org**：免费外部定时器，每分钟打一次 GitHub 的 dispatch API（jobId `9005874`）。
+2. **GitHub Actions**：收到 dispatch 就跑一次脚本。仓库 `Mayrainyuedan/redeem-bot-77625`（private）。
+3. **run_once.py**：拉 `/api/public/announcements`，找出发布后 190~1090 秒的非蜜罐公告码，登录后逐个 `POST /api/account/redeem`。
 
-### 第 1 步：登录 GitHub（一次）
+## 为什么绕了这么大一圈
 
-```powershell
-& "C:\Program Files\GitHub CLI\gh.exe" auth login
-```
+- **Cloudflare Workers 判死**：这台 CF 账号的 cron 在派发前就抛 `internal error`（换成只有一行代码的最小 worker 也复现），workers.dev 子域一直返回 "There is nothing here yet" 占位页。部署报成功但路由不生效。
+- **GitHub 内置 schedule 判死**：workflow 里 `on.schedule cron: "*/5 * * * *"` 配置正确、workflow 状态 active、仓库 2023 年注册，但连等 30 分钟跨 7 个 UTC 边界，run 列表里 `schedule=0` 一条都没有 —— GitHub 侧没派发。
+- **dispatch API 实测可用**：直接 `POST /actions/workflows/440388523/dispatches` 返回 204，秒级生成 run 并成功。所以改用外部定时器打这个 API。
 
-依次选：`GitHub.com` → `HTTPS` → `Login with a web browser`，复制它给的一次性码，在弹出的浏览器粘贴授权。
+## 当前状态（已验证 2026-12-04 11:28）
 
-### 第 2 步：建仓库并推代码
+- 仓库：`https://github.com/Mayrainyuedan/redeem-bot-77625`（private）
+- Secrets：`REDEEM_USER` / `REDEEM_PASS` 已设为真实站点凭证（加密存储，日志里显示 `***`）
+- cron-job.org job：`9005874`，每分钟 UTC 整分触发
+- 验证：03:25、03:26、03:27、03:28 每分钟一条 `workflow_dispatch success`，最新 run `47259410115` 日志 `{"now":...,"targets":0,"redeemed":[]}` + 退出码 0。
 
-```powershell
-& "C:\Program Files\GitHub CLI\gh.exe" repo create YOUR_REPO_NAME --private --source=. --remote=origin --push
-```
+## 日常操作
 
-### 第 3 步：配站点账号密码（屏幕不回显是正常的）
-
-```powershell
-& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER --repo YOUR_USERNAME/YOUR_REPO_NAME
-& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS --repo YOUR_USERNAME/YOUR_REPO_NAME
-```
-
-第一条提示输入站点**用户名**，第二条输入**密码**。
-
-### 第 4 步：手动测试一次
+### 看有没有在跑
 
 ```powershell
-& "C:\Program Files\GitHub CLI\gh.exe" workflow run "77625 auto redeem" --repo YOUR_USERNAME/YOUR_REPO_NAME
-& "C:\Program Files\GitHub CLI\gh.exe" run watch --repo YOUR_USERNAME/YOUR_REPO_NAME
+& "C:\Program Files\GitHub CLI\gh.exe" run list --repo Mayrainyuedan/redeem-bot-77625 --limit 10
 ```
 
-私仓的 Actions 默认就是启用的，不用额外开。`gh run watch` 会实时刷日志，看到 `Run redeem` 步骤打印 `{"now":...,"targets":0,"redeemed":[]}` 或兑换结果就通了。按 `Ctrl+C` 退出 watch。
+看到每分钟一条 `workflow_dispatch ... success` 就是正常的。
 
-## 验证
-- 打开 `https://github.com/YOUR_USERNAME/YOUR_REPO_NAME/actions`，能看到每 5 分钟一次的 `77625 auto redeem` 记录。
-- 想立刻手动触发：点页面上的 `Run workflow`，或重跑第 4 步的命令。
+### 立刻手动触发一次
+
+```powershell
+& "C:\Program Files\GitHub CLI\gh.exe" workflow run "77625 auto redeem" --repo Mayrainyuedan/redeem-bot-77625
+```
+
+### 改站点账号密码
+
+```powershell
+& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER --repo Mayrainyuedan/redeem-bot-77625
+& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS --repo Mayrainyuedan/redeem-bot-77625
+```
+
+第一条输入新用户名，第二条输入新密码（屏幕不回显是正常的）。改完无需重启，下一次 dispatch 自动用新凭证。
+
+### 暂停 / 恢复自动运行
+
+登录 `https://console.cron-job.org` → Jobs → 找到 `77625 redeem - every minute` → 关/开 Enabled。暂停期间脚本完全不跑。
+
+### 看某次 run 的详细日志
+
+```powershell
+& "C:\Program Files\GitHub CLI\gh.exe" run view <run-id> --repo Mayrainyuedan/redeem-bot-77625 --log
+```
 
 ## 安全设计（为什么不会被蜜罐封）
+
 - 站点公告 id=39「蜜罐来啦！」写明：3 分钟内领此码的账号立刻封禁。标题/正文含"蜜罐/封禁/3min/机器人"的公告直接跳过。
 - 延迟 `REDEEM_DELAY=190` 秒（3 分 10 秒），硬下限避开 180 秒封禁线。
-- 只兑 `YYYY-MM-DD HH:MM:SS`（北京时间 +08）发布后 190~1090 秒内的公告码；每 5 分钟一轮，每条公告只命中一个窗口，天然幂等。
+- 只兑 `YYYY-MM-DD HH:MM:SS`（北京时间 +08）发布后 190~1090 秒内的公告码；靠时间窗判定，不依赖本地状态文件，天然幂等、重复跑不会重兑。
 - 凭证存在 GitHub Secrets（加密），不进代码、不进日志。
 - 站点若把兑换码藏在图片里，这版读不到，需加 OCR；目前公告是纯文本，已验证。
 
-## 本地测试
+## 本地测试（改过代码后跑）
+
 ```powershell
 cd "C:\Users\BXian\Documents\deepseek-harness\default-workspace\redeem-bot\github"
 python test_run_once.py
 ```
-输出 `ALL PASS` 即端到端逻辑正确（已在本机跑通）。
+
+输出 `ALL PASS` 即端到端逻辑正确。改完代码要生效需 push：
+
+```powershell
+git add -A
+git commit -m "update redeem logic"
+git push
+```
+
+## gh 命令说明
+
+gh 装在 `C:\Program Files\GitHub CLI\gh.exe`，但你的 PowerShell 窗口 PATH 可能没刷新认不出短命令 `gh`，所以上面一律用完整路径。想恢复简短命令：重开一个全新的 PowerShell 窗口。
