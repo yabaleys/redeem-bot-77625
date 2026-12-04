@@ -1,0 +1,29 @@
+name: 77625 auto redeem
+
+# GitHub 免费仓 schedule 最小粒度 5 分钟；脚本按 created_at 时间窗判定，
+# 晚几分钟跑不影响正确性，且天然避开"3 分钟内兑换封禁"的蜜罐。
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # UTC
+  workflow_dispatch:        # 允许手动点一次测试
+
+concurrency:
+  group: redeem-77625
+  cancel-in-progress: false
+
+jobs:
+  redeem:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run redeem
+        env:
+          REDEEM_USER: ${{ secrets.REDEEM_USER }}
+          REDEEM_PASS: ${{ secrets.REDEEM_PASS }}
+          REDEEM_BASE: https://ly.77625.xyz
+          REDEEM_DELAY: "190"
+          REDEEM_WINDOW: "900"
+        run: python run_once.py
