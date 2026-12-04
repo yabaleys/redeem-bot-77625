@@ -26,12 +26,13 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 - **GitHub 内置 schedule 判死**：workflow 里 `on.schedule cron: "*/5 * * * *"` 配置正确、workflow 状态 active、仓库 2023 年注册，但连等 30 分钟跨 7 个 UTC 边界，run 列表里 `schedule=0` 一条都没有 —— GitHub 侧没派发。
 - **dispatch API 实测可用**：直接 `POST /actions/workflows/440388523/dispatches` 返回 204，秒级生成 run 并成功。所以改用外部定时器打这个 API。
 
-## 当前状态（已验证 2026-12-04 11:28）
+## 当前状态（已验证 2026-12-05 01:51）
 
 - 仓库：`https://github.com/Mayrainyuedan/redeem-bot-77625`（private）
 - Secrets：`REDEEM_USER` / `REDEEM_PASS` 已设为真实站点凭证（加密存储，日志里显示 `***`）
 - cron-job.org job：`9005874`，每分钟 UTC 整分触发
-- 验证：03:25、03:26、03:27、03:28 每分钟一条 `workflow_dispatch success`，最新 run `47259410115` 日志 `{"now":...,"targets":0,"redeemed":[]}` + 退出码 0。
+- **429 限流已修复**（commit `9be0b0f`）：站点对 GitHub 出口 IP 偶发 `HTTP 429 Too Many Requests`，旧版一个 429 就让 run 失败、发失败邮件。现在所有请求遇 429/503 按 `Retry-After` 退避重试（最多 3 次）；拉公告重试后仍失败则记 `skipped: announcements_unavailable` 正常退出——900 秒时间窗允许下一分钟触发补上，不再失败。
+- 验证：本地 5 场景 mock 测试 ALL PASS；修复后手动 run `47391353535` success，日志 `{"now":...,"targets":0,"redeemed":[],"checkin":null}` + 退出码 0。
 
 ## 日常操作
 
@@ -75,6 +76,7 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 - 只兑 `YYYY-MM-DD HH:MM:SS`（北京时间 +08）发布后 190~1090 秒内的公告码；靠时间窗判定，不依赖本地状态文件，天然幂等、重复跑不会重兑。
 - 凭证存在 GitHub Secrets（加密），不进代码、不进日志。
 - 站点若把兑换码藏在图片里，这版读不到，需加 OCR；目前公告是纯文本，已验证。
+- 站点偶发 429 限流：请求层已做退避重试，单次 run 被限流也不会失败或漏兑（时间窗覆盖）。
 
 ## 本地测试（改过代码后跑）
 
