@@ -66,9 +66,39 @@ def opener():
     return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
 
 
+RETRIES = int(os.environ.get("REDEEM_RETRIES", "3"))
+
+
+def _request(op, req, timeout=20):
+    """统一 HTTP 请求：429/503 按 Retry-After 退避重试；其余状态码回 (code, body)
+    交给调用方判定，不让 urllib 的异常冒泡成整 run 失败。"""
+    last = (0, "")
+    for i in range(RETRIES):
+        try:
+            with op.open(req, timeout=timeout) as r:
+                return r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")
+            last = (e.code, body)
+            if e.code in (429, 503) and i < RETRIES - 1:
+                try:
+                    ra = int(e.headers.get("Retry-After", "0") or "0")
+                except Exception:
+                    ra = 0
+                time.sleep(min(max(ra, 2 ** i), 30))
+                continue
+            return e.code, body
+        except Exception as e:
+            last = (0, str(e)[:160])
+            if i < RETRIES - 1:
+                time.sleep(2 ** i)
+                continue
+            return last
+    return last
+
+
 def get(op, path, timeout=20):
-    with op.open(urllib.request.Request(BASE + path, headers=UA), timeout=timeout) as r:
-        return r.status, r.read().decode("utf-8", "replace")
+    return _request(op, urllib.request.Request(BASE + path, headers=UA), timeout)
 
 
 def post(op, path, obj=None, timeout=20):
@@ -81,12 +111,7 @@ def post(op, path, obj=None, timeout=20):
     else:
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(BASE + path, data=data, headers=headers, method="POST")
-    try:
-        with op.open(req, timeout=timeout) as r:
-            return r.status, r.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        # 4xx/5xx 也把状态码+body 交回调用方判定（签到 400=已签幂等）
-        return e.code, e.read().decode("utf-8", "replace")
+    return _request(op, req, timeout)
 
 
 def do_checkin(op):
@@ -118,7 +143,10 @@ def main():
 
     st, body = get(op, "/api/public/announcements")
     if st != 200:
-        raise RuntimeError("announcements HTTP %d" % st)
+        # 429/503 重试后仍失败：时间窗 900s 允许下次触发补上，正常退出不发失败邮件
+        print(json.dumps({"now": now, "skipped": "announcements_unavailable",
+                          "status": st, "detail": body[:160]}, ensure_ascii=False))
+        return
     anns = (json.loads(body).get("announcements") or [])
 
     targets = []

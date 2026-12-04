@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""本地假站点端到端验证 run_once.py：兑换时间窗/蜜罐过滤 + 签到触发/幂等/窗口外不签。"""
+"""本地假站点端到端验证 run_once.py：
+兑换时间窗/蜜罐过滤 + 签到触发/幂等 + 429 限流退避重试。"""
 import sys, os, json, time, io, contextlib, threading
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
@@ -18,20 +19,26 @@ ANN = [
     {"id": 5, "title": "纯数字", "content": "123456789012", "created_at": cn_str(300)},
 ]
 STATE = {"redeemed": [], "login": 0, "checked": False, "checkin_calls": 0,
-         "force_already_400": False}
+         "force_already_400": False, "ann_429_once": False, "ann_429_sent": False}
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
-    def _send(self, code, obj):
+    def _send(self, code, obj, headers=None):
         b = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
     def do_GET(self):
         if self.path.startswith("/api/public/announcements"):
+            if STATE["ann_429_once"] and not STATE["ann_429_sent"]:
+                STATE["ann_429_sent"] = True
+                self._send(429, {"detail": "too many"}, {"Retry-After": "1"})
+                return
             self._send(200, {"announcements": ANN})
         elif self.path.startswith("/api/auth/me"):
             self._send(200 if STATE["login"] else 401, {
@@ -112,6 +119,16 @@ d4 = invoke()
 print("run4:", json.dumps(d4, ensure_ascii=False))
 assert d4["checkin"] == {"attempted": True, "ok": True, "reason": "already_server"}, \
     "服务端 400 已签到应按幂等成功处理"
+
+# 第 5 次：拉公告首次 429(带 Retry-After) -> 退避重试后成功，不产生整体失败
+STATE["force_already_400"] = False
+STATE["checked"] = True   # 已签，跳过签到分支，专测公告重试
+STATE["ann_429_once"] = True
+d5 = invoke()
+print("run5:", json.dumps(d5, ensure_ascii=False))
+assert STATE["ann_429_sent"] is True, "应至少触发一次 429"
+assert d5.get("targets") == 1, "429 重试后应成功拉到公告"
+assert "skipped" not in d5, "429 重试成功后不应跳过"
 
 srv.shutdown()
 print("ALL PASS")
