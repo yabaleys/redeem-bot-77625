@@ -53,18 +53,29 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 
 ### 改站点账号密码 / 加更多账号
 
-脚本支持多账号，1 号用 `REDEEM_USER`/`REDEEM_PASS`，2 号用 `REDEEM_USER2`/`REDEEM_PASS2`，依次类推。每个账号独立登录、独立签到、独立兑换同一批公告码。
+脚本支持多账号，每个账号独立登录、独立签到、独立兑换同一批公告码。
+
+密码账号：`REDEEM_USER<n>`/`REDEEM_PASS<n>`；**0z OAuth 账号没有站点密码**，用 `REDEEM_USER<n>`/`REDEEM_COOKIE<n>`（从浏览器导出的会话 Cookie）代替，脚本带 Cookie 直接调接口，不再走密码登录。
 
 ```powershell
-# 1 号账号
+# 1 号账号（密码）
 & "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER --repo yabaleys/redeem-bot-77625
 & "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS --repo yabaleys/redeem-bot-77625
-# 2 号账号（新注册的）
+# 2 号账号（0z 登录，用 Cookie）
 & "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER2 --repo yabaleys/redeem-bot-77625
-& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS2 --repo yabaleys/redeem-bot-77625
+& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_COOKIE2 --repo yabaleys/redeem-bot-77625
 ```
 
-每条输入后按提示输入对应值（屏幕不回显是正常的）。改完无需重启，下一次 dispatch 自动用新凭证。加第 3 个账号同理用 `REDEEM_USER3`/`REDEEM_PASS3`。
+每条输入后按提示输入对应值（屏幕不回显是正常的）。改完无需重启，下一次 dispatch 自动用新凭证。
+
+#### 0z 账号怎么导出 Cookie
+
+1. Chrome 登录 77625（0z 方式），打开 `https://ly.77625.xyz/#/dashboard`
+2. F12 → Network 标签 → 刷新页面 → 点任意一条发往 `ly.77625.xyz` 的 API 请求
+3. 右侧 Request Headers 里找到 `cookie:` 那一行，整行值复制（形如 `session=eyJ...`）
+4. 粘贴给 `REDEEM_COOKIE2`；用户名随便填一个标识（如 `0z-user2`），只用于日志区分
+
+Cookie 是登录凭证、有有效期（站点会话通常几天到几十天）；过期后按上面步骤重新导出更新 secret 即可。
 
 ### 暂停 / 恢复自动运行
 

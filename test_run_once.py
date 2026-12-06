@@ -37,6 +37,15 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
+    def who(self):
+        c = self.headers.get("Cookie", "")
+        if "testuser2" in c:
+            STATE["accts"]["testuser2"]["login"] = 1
+            return "testuser2"
+        if "testuser" in c:
+            STATE["accts"]["testuser"]["login"] = 1
+            return "testuser"
+        return STATE["cur"] or "testuser"
     def do_GET(self):
         if self.path.startswith("/api/public/announcements"):
             if STATE["ann_429_once"] and not STATE["ann_429_sent"]:
@@ -45,7 +54,7 @@ class H(BaseHTTPRequestHandler):
                 return
             self._send(200, {"announcements": ANN})
         elif self.path.startswith("/api/auth/me"):
-            u = STATE["cur"] or "testuser"
+            u = self.who()
             s = STATE["accts"][u]
             self._send(200 if s["login"] else 401, {
                 "ok": bool(s["login"]),
@@ -66,12 +75,12 @@ class H(BaseHTTPRequestHandler):
             s["login"] = 1
             self._send(200, {"ok": True})
         elif self.path.startswith("/api/account/redeem"):
-            u = STATE["cur"]
+            u = self.who()
             STATE["accts"][u]["redeemed"].append(json.loads(body)["code"])
             self._send(200, {"points": 10})
         elif self.path.startswith("/api/account/checkin"):
             assert body == "", "checkin must be a bodyless POST like the frontend"
-            u = STATE["cur"]
+            u = self.who()
             s = STATE["accts"][u]
             if s["force_already_400"]:
                 self._send(400, {"detail": "今日已签到"})
@@ -90,7 +99,7 @@ os.environ["REDEEM_BASE"] = "http://127.0.0.1:%d" % port
 os.environ["REDEEM_USER"] = "testuser"
 os.environ["REDEEM_PASS"] = "testpass"
 os.environ["REDEEM_USER2"] = "testuser2"
-os.environ["REDEEM_PASS2"] = "testpass2"
+os.environ["REDEEM_COOKIE2"] = "session=testuser2-token"
 os.environ["REDEEM_DELAY"] = "190"
 os.environ["REDEEM_WINDOW"] = "900"
 os.environ["REDEEM_ACCOUNT_GAP"] = "0"
@@ -113,6 +122,8 @@ assert d1["targets"] == 1, "应识别 1 个目标公告"
 assert len(d1["accounts"]) == 2, "应处理两个账号"
 assert [a["label"] for a in d1["accounts"]] == ["acct1", "acct2"]
 assert all(a["login"] for a in d1["accounts"]), "两个账号都应登录成功"
+assert d1["accounts"][0]["auth"] == "password" and d1["accounts"][1]["auth"] == "cookie", \
+    "1 号密码登录、2 号 cookie 登录"
 assert all(a["checkin"]["ok"] for a in d1["accounts"]), "两个账号都应签到成功"
 assert STATE["accts"]["testuser"]["redeemed"] == ["ABCDEFGH1234"]
 assert STATE["accts"]["testuser2"]["redeemed"] == ["ABCDEFGH1234"], "第二账号也应独立兑换"

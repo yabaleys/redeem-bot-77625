@@ -3,7 +3,8 @@
 """77625 公告兑换码自动兑换 + 每日签到 - 单次运行版（GitHub Actions 用）。
 每次触发跑一遍：拉公告 -> 只对发布时间在 [延迟, 延迟+窗口] 内的非蜜罐公告兑换。
 支持多账号：REDEEM_USER/REDEEM_PASS 为 1 号，REDEEM_USER2/REDEEM_PASS2、REDEEM_USER3/... 依次。
-每个账号独立 cookie 会话、独立签到、独立兑换；单账号失败不影响其余账号。
+0z OAuth 账号没有站点密码：用 REDEEM_COOKIE2（从浏览器导出的 Cookie 请求头）代替密码，
+脚本带该 Cookie 直接调接口。每个账号独立会话、独立签到、独立兑换；单账号失败不影响其余账号。
 无本地状态文件：靠 created_at 时间窗判定，天然幂等抗重复触发。
 """
 import sys, os, json, re, time, calendar, http.cookiejar, urllib.request, urllib.error
@@ -64,18 +65,21 @@ def in_checkin_window(now):
 
 
 def load_accounts():
-    """按编号收集账号；遇到第一个缺用户名或密码的编号即停止。
-    1 号沿用旧的 REDEEM_USER/REDEEM_PASS，后续为 REDEEM_USER2/REDEEM_PASS2 等。"""
+    """按编号收集账号；遇到第一个既无用户名又无 cookie 的编号即停止。
+    1 号沿用旧的 REDEEM_USER/REDEEM_PASS，后续为 REDEEM_USER2/REDEEM_PASS2 或
+    REDEEM_USER2/REDEEM_COOKIE2（0z OAuth 账号无站点密码，用导出 Cookie 代替）。"""
     accounts = []
-    if USER and PASS:
-        accounts.append({"label": "acct1", "user": USER, "pass": PASS})
+    if USER and (PASS or os.environ.get("REDEEM_COOKIE", "").strip()):
+        accounts.append({"label": "acct1", "user": USER, "pass": PASS,
+                         "cookie": os.environ.get("REDEEM_COOKIE", "").strip()})
     n = 2
     while True:
         u = os.environ.get("REDEEM_USER%d" % n, "").strip()
         p = os.environ.get("REDEEM_PASS%d" % n, "").strip()
-        if not u or not p:
+        ck = os.environ.get("REDEEM_COOKIE%d" % n, "").strip()
+        if not u or (not p and not ck):
             break
-        accounts.append({"label": "acct%d" % n, "user": u, "pass": p})
+        accounts.append({"label": "acct%d" % n, "user": u, "pass": p, "cookie": ck})
         n += 1
     return accounts
 
@@ -116,27 +120,35 @@ def _request(op, req, timeout=20):
     return last
 
 
-def get(op, path, timeout=20):
-    return _request(op, urllib.request.Request(BASE + path, headers=UA), timeout)
+def _headers(cookie=None, with_json=True):
+    h = dict(UA)
+    if not with_json:
+        h.pop("Content-Type", None)
+    if cookie:
+        h["Cookie"] = cookie
+    return h
 
 
-def post(op, path, obj=None, timeout=20):
+def get(op, path, timeout=20, cookie=None):
+    return _request(op, urllib.request.Request(BASE + path, headers=_headers(cookie)), timeout)
+
+
+def post(op, path, obj=None, timeout=20, cookie=None):
     """obj=None -> 无 body 的 POST（与前端 API.post('/api/account/checkin') 一致：
-    body 为 undefined 时不设 content-type、不带 body）。obj 为 dict 则发 JSON。"""
-    headers = dict(UA)
+    body 为 undefined 时不设 content-type、不带 body）。obj 为 dict 则发 JSON。
+    cookie 非空时带上导出的会话 Cookie（0z OAuth 账号用）。"""
     if obj is None:
-        headers.pop("Content-Type", None)
-        req = urllib.request.Request(BASE + path, headers=headers, method="POST")
+        req = urllib.request.Request(BASE + path, headers=_headers(cookie, False), method="POST")
     else:
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(BASE + path, data=data, headers=headers, method="POST")
+        req = urllib.request.Request(BASE + path, data=data, headers=_headers(cookie), method="POST")
     return _request(op, req, timeout)
 
 
-def do_checkin(op):
+def do_checkin(op, cookie=None):
     """签到窗口内调用；返回状态字典，任何异常都吞掉不影响兑换。"""
     try:
-        st, me_body = get(op, "/api/auth/me")
+        st, me_body = get(op, "/api/auth/me", cookie=cookie)
         if st != 200 or "未登录" in me_body:
             return {"attempted": False, "reason": "not_logged_in"}
         me = json.loads(me_body)
@@ -144,7 +156,7 @@ def do_checkin(op):
             return {"attempted": False, "reason": "disabled"}
         if me.get("checked_in_today", False):
             return {"attempted": False, "reason": "already"}
-        st, rb = post(op, "/api/account/checkin")
+        st, rb = post(op, "/api/account/checkin", cookie=cookie)
         d = json.loads(rb) if rb else {}
         # 服务端偶发竞态：字段未刷新但已签到，400 也按幂等处理，不算失败
         if st == 400 and ("已签" in rb or "重复" in rb or "checked" in rb.lower()):
@@ -161,22 +173,28 @@ def run_account(acct, targets, win):
     out = {"label": label, "login": False, "checkin": None, "redeemed": []}
     try:
         op = opener()
-        post(op, "/api/auth/login",
-             {"username": acct["user"], "password": acct["pass"], "remember": True})
-        st, me = get(op, "/api/auth/me")
+        ck = acct.get("cookie", "")
+        if ck:
+            # 0z OAuth 账号：带导出 Cookie，不再走密码登录
+            out["auth"] = "cookie"
+        else:
+            post(op, "/api/auth/login",
+                 {"username": acct["user"], "password": acct["pass"], "remember": True})
+            out["auth"] = "password"
+        st, me = get(op, "/api/auth/me", cookie=ck)
         if st != 200 or "未登录" in me:
-            out["error"] = "login failed"
+            out["error"] = "login failed" if not ck else "cookie invalid or expired"
             return out
         out["login"] = True
 
         if win:
-            out["checkin"] = do_checkin(op)
+            out["checkin"] = do_checkin(op, ck)
 
         for aid, age, codes in targets:
             for c in codes:
                 rec = {"announcement": aid, "code": c[:4] + "...", "age_sec": age}
                 try:
-                    st, rbody = post(op, "/api/account/redeem", {"code": c})
+                    st, rbody = post(op, "/api/account/redeem", {"code": c}, cookie=ck)
                     rec.update({"status": st, "body": rbody[:160]})
                 except Exception as e:
                     rec["error"] = str(e)[:160]
