@@ -16,7 +16,7 @@ $gh = "C:\Program Files\GitHub CLI\gh.exe"
 $ghToken = (& $gh auth token 2>&1).Trim()
 if (-not $ghToken -or $ghToken -like "*error*") { throw "gh auth token failed: $ghToken" }
 
-$repo = "Mayrainyuedan/redeem-bot-77625"
+$repo = "yabaleys/redeem-bot-77625"
 $wfId = "440388523"
 $dispatchUrl = "https://api.github.com/repos/$repo/actions/workflows/$wfId/dispatches"
 $ghHeaders = @{

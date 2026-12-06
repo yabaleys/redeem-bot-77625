@@ -10,7 +10,7 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 ```
 
 1. **cron-job.org**：免费外部定时器，每分钟打一次 GitHub 的 dispatch API（jobId `9005874`）。
-2. **GitHub Actions**：收到 dispatch 就跑一次脚本。仓库 `Mayrainyuedan/redeem-bot-77625`（private）。
+2. **GitHub Actions**：收到 dispatch 就跑一次脚本。仓库 `yabaleys/redeem-bot-77625`（private）。
 3. **run_once.py**：拉 `/api/public/announcements`，找出发布后 190~1090 秒的非蜜罐公告码，登录后逐个 `POST /api/account/redeem`；并在签到窗口内 `POST /api/account/checkin` 领每日签到积分。
 
 ## 自动签到
@@ -29,7 +29,7 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 
 ## 当前状态（已验证 2026-12-05 01:51）
 
-- 仓库：`https://github.com/Mayrainyuedan/redeem-bot-77625`（private）
+- 仓库：`https://github.com/yabaleys/redeem-bot-77625`（private）
 - Secrets：`REDEEM_USER` / `REDEEM_PASS` 已设为真实站点凭证（加密存储，日志里显示 `***`）
 - cron-job.org job：`9005874`，每分钟 UTC 整分触发
 - **429 限流已修复**（commit `9be0b0f`）：站点对 GitHub 出口 IP 偶发 `HTTP 429 Too Many Requests`，旧版一个 429 就让 run 失败、发失败邮件。现在所有请求遇 429/503 按 `Retry-After` 退避重试（最多 3 次）；拉公告重试后仍失败则记 `skipped: announcements_unavailable` 正常退出——900 秒时间窗允许下一分钟触发补上，不再失败。
@@ -40,7 +40,7 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 ### 看有没有在跑
 
 ```powershell
-& "C:\Program Files\GitHub CLI\gh.exe" run list --repo Mayrainyuedan/redeem-bot-77625 --limit 10
+& "C:\Program Files\GitHub CLI\gh.exe" run list --repo yabaleys/redeem-bot-77625 --limit 10
 ```
 
 看到每分钟一条 `workflow_dispatch ... success` 就是正常的。
@@ -48,14 +48,14 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 ### 立刻手动触发一次
 
 ```powershell
-& "C:\Program Files\GitHub CLI\gh.exe" workflow run "77625 auto redeem" --repo Mayrainyuedan/redeem-bot-77625
+& "C:\Program Files\GitHub CLI\gh.exe" workflow run "77625 auto redeem" --repo yabaleys/redeem-bot-77625
 ```
 
 ### 改站点账号密码
 
 ```powershell
-& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER --repo Mayrainyuedan/redeem-bot-77625
-& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS --repo Mayrainyuedan/redeem-bot-77625
+& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER --repo yabaleys/redeem-bot-77625
+& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS --repo yabaleys/redeem-bot-77625
 ```
 
 第一条输入新用户名，第二条输入新密码（屏幕不回显是正常的）。改完无需重启，下一次 dispatch 自动用新凭证。
@@ -67,7 +67,7 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 ### 看某次 run 的详细日志
 
 ```powershell
-& "C:\Program Files\GitHub CLI\gh.exe" run view <run-id> --repo Mayrainyuedan/redeem-bot-77625 --log
+& "C:\Program Files\GitHub CLI\gh.exe" run view <run-id> --repo yabaleys/redeem-bot-77625 --log
 ```
 
 ## 安全设计（为什么不会被蜜罐封）
