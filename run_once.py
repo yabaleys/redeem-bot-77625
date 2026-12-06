@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """77625 公告兑换码自动兑换 + 每日签到 - 单次运行版（GitHub Actions 用）。
 每次触发跑一遍：拉公告 -> 只对发布时间在 [延迟, 延迟+窗口] 内的非蜜罐公告兑换。
-签到：每天在若干 UTC 小时的前 10 分钟内尝试，服务端按 checked_in_today 幂等。
+支持多账号：REDEEM_USER/REDEEM_PASS 为 1 号，REDEEM_USER2/REDEEM_PASS2、REDEEM_USER3/... 依次。
+每个账号独立 cookie 会话、独立签到、独立兑换；单账号失败不影响其余账号。
 无本地状态文件：靠 created_at 时间窗判定，天然幂等抗重复触发。
 """
 import sys, os, json, re, time, calendar, http.cookiejar, urllib.request, urllib.error
@@ -18,13 +19,14 @@ PASS = os.environ.get("REDEEM_PASS", "")
 TZ8 = 8 * 3600
 UA = {"User-Agent": "redeem-gh/1.0", "Content-Type": "application/json"}
 
-# 签到尝试窗口：UTC 小时列表 + 该小时前 N 分钟。默认 UTC 0/6/12 点前 10 分钟
-# = 北京 08:00/14:00/20:00 附近，三个窗口互相兜底，服务端 checked_in_today 幂等。
-CHECKIN_HOURS = os.environ.get("CHECKIN_UTC_HOURS", "0,6,12")
+# 签到尝试窗口：UTC 小时列表 + 该小时前 N 分钟。默认 UTC 16/4/12 点前 10 分钟
+# = 北京 00:01 / 12:00 / 20:00 附近，三个窗口互相兜底，服务端 checked_in_today 幂等。
+CHECKIN_HOURS = os.environ.get("CHECKIN_UTC_HOURS", "16,4,12")
 CHECKIN_MIN = int(os.environ.get("CHECKIN_WINDOW_MIN", "10"))
 
 CODE_RE = re.compile(r"\b[A-Z0-9]{12}\b")
 HP_KEYS = ("蜜罐", "封禁", "3min", "3分钟", "3 min", "机器人", "反机器人")
+ACCOUNT_GAP = float(os.environ.get("REDEEM_ACCOUNT_GAP", "1"))
 
 
 def parse_cn(s):
@@ -59,6 +61,23 @@ def in_checkin_window(now):
         if x.lstrip("-").isdigit():
             hours.add(int(x))
     return t.tm_hour in hours and t.tm_min < CHECKIN_MIN
+
+
+def load_accounts():
+    """按编号收集账号；遇到第一个缺用户名或密码的编号即停止。
+    1 号沿用旧的 REDEEM_USER/REDEEM_PASS，后续为 REDEEM_USER2/REDEEM_PASS2 等。"""
+    accounts = []
+    if USER and PASS:
+        accounts.append({"label": "acct1", "user": USER, "pass": PASS})
+    n = 2
+    while True:
+        u = os.environ.get("REDEEM_USER%d" % n, "").strip()
+        p = os.environ.get("REDEEM_PASS%d" % n, "").strip()
+        if not u or not p:
+            break
+        accounts.append({"label": "acct%d" % n, "user": u, "pass": p})
+        n += 1
+    return accounts
 
 
 def opener():
@@ -136,12 +155,44 @@ def do_checkin(op):
         return {"attempted": True, "ok": False, "error": str(e)[:160]}
 
 
+def run_account(acct, targets, win):
+    """单账号完整流程：登录 -> 验活 -> 签到 -> 逐码兑换。异常不冒泡。"""
+    label = acct["label"]
+    out = {"label": label, "login": False, "checkin": None, "redeemed": []}
+    try:
+        op = opener()
+        post(op, "/api/auth/login",
+             {"username": acct["user"], "password": acct["pass"], "remember": True})
+        st, me = get(op, "/api/auth/me")
+        if st != 200 or "未登录" in me:
+            out["error"] = "login failed"
+            return out
+        out["login"] = True
+
+        if win:
+            out["checkin"] = do_checkin(op)
+
+        for aid, age, codes in targets:
+            for c in codes:
+                rec = {"announcement": aid, "code": c[:4] + "...", "age_sec": age}
+                try:
+                    st, rbody = post(op, "/api/account/redeem", {"code": c})
+                    rec.update({"status": st, "body": rbody[:160]})
+                except Exception as e:
+                    rec["error"] = str(e)[:160]
+                out["redeemed"].append(rec)
+    except Exception as e:
+        out["error"] = str(e)[:160]
+    return out
+
+
 def main():
     now = int(time.time())
-    op = opener()
-    result = {"now": now, "targets": 0, "redeemed": [], "checkin": None}
+    result = {"now": now, "targets": 0, "accounts": [], "redeemed": [], "checkin": None}
 
-    st, body = get(op, "/api/public/announcements")
+    # 公告是公开的，只拉一次；所有账号共用同一批目标
+    pub = opener()
+    st, body = get(pub, "/api/public/announcements")
     if st != 200:
         # 429/503 重试后仍失败：时间窗 900s 允许下次触发补上，正常退出不发失败邮件
         print(json.dumps({"now": now, "skipped": "announcements_unavailable",
@@ -166,26 +217,18 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
         return
 
-    if not USER or not PASS:
-        raise RuntimeError("REDEEM_USER / REDEEM_PASS 未配置")
+    accounts = load_accounts()
+    if not accounts:
+        raise RuntimeError("no accounts configured (REDEEM_USER / REDEEM_PASS)")
 
-    post(op, "/api/auth/login", {"username": USER, "password": PASS, "remember": True})
-    st, me = get(op, "/api/auth/me")
-    if st != 200 or "未登录" in me:
-        raise RuntimeError("登录失败")
-
-    if win:
-        result["checkin"] = do_checkin(op)
-
-    for aid, age, codes in targets:
-        for c in codes:
-            rec = {"announcement": aid, "code": c[:4] + "...", "age_sec": age}
-            try:
-                st, rbody = post(op, "/api/account/redeem", {"code": c})
-                rec.update({"status": st, "body": rbody[:160]})
-            except Exception as e:
-                rec["error"] = str(e)[:160]
-            result["redeemed"].append(rec)
+    for i, acct in enumerate(accounts):
+        if i:
+            time.sleep(ACCOUNT_GAP)
+        ares = run_account(acct, targets, win)
+        result["accounts"].append(ares)
+        result["redeemed"].extend(ares["redeemed"])
+        if result["checkin"] is None and ares["checkin"] is not None:
+            result["checkin"] = ares["checkin"]
 
     print(json.dumps(result, ensure_ascii=False))
 

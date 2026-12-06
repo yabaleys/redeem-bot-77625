@@ -51,14 +51,20 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 & "C:\Program Files\GitHub CLI\gh.exe" workflow run "77625 auto redeem" --repo yabaleys/redeem-bot-77625
 ```
 
-### 改站点账号密码
+### 改站点账号密码 / 加更多账号
+
+脚本支持多账号，1 号用 `REDEEM_USER`/`REDEEM_PASS`，2 号用 `REDEEM_USER2`/`REDEEM_PASS2`，依次类推。每个账号独立登录、独立签到、独立兑换同一批公告码。
 
 ```powershell
+# 1 号账号
 & "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER --repo yabaleys/redeem-bot-77625
 & "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS --repo yabaleys/redeem-bot-77625
+# 2 号账号（新注册的）
+& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER2 --repo yabaleys/redeem-bot-77625
+& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS2 --repo yabaleys/redeem-bot-77625
 ```
 
-第一条输入新用户名，第二条输入新密码（屏幕不回显是正常的）。改完无需重启，下一次 dispatch 自动用新凭证。
+每条输入后按提示输入对应值（屏幕不回显是正常的）。改完无需重启，下一次 dispatch 自动用新凭证。加第 3 个账号同理用 `REDEEM_USER3`/`REDEEM_PASS3`。
 
 ### 暂停 / 恢复自动运行
 
