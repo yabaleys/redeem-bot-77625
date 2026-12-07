@@ -649,7 +649,7 @@ class _BrowserClient:
                 data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
                 hdrs["Content-Type"] = "application/json"
             req = urllib.request.Request(BASE + path, data=data, headers=hdrs, method=method)
-            op = build_opener()
+            op = make_opener()
             try:
                 with op.open(req, timeout=25) as r:
                     return r.status, r.read().decode("utf-8", "replace")
