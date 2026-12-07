@@ -85,6 +85,17 @@ jobs:
           if ! command -v google-chrome >/dev/null 2>&1 && [ ! -x /opt/google/chrome/chrome ]; then
             python -m playwright install chrome
           fi
+      - name: Start FlareSolverr
+        run: |
+          docker run -d --name flaresolverr --network host -e LOG_LEVEL=info ghcr.io/flaresolverr/flaresolverr:latest
+          for i in $(seq 1 30); do
+            if curl -s http://127.0.0.1:8191/health | grep -q ok; then
+              echo "flaresolverr ready"
+              break
+            fi
+            sleep 1
+          done
+
       - name: Run redeem
         env:
           REDEEM_USER: ${{ secrets.REDEEM_USER }}
@@ -93,7 +104,7 @@ jobs:
           REDEEM_PASS2: ${{ secrets.REDEEM_PASS2 }}
           REDEEM_COOKIE2: ${{ secrets.REDEEM_COOKIE2 }}
           PROXY_URL: ${{ secrets.PROXY_URL || (steps.cfg.outputs.use_mihomo == 'true' && 'http://127.0.0.1:7890' || '') }}
-          BROWSER_ENGINE: nodriver
+          BROWSER_ENGINE: flaresolverr
           REDEEM_BASE: https://ly.77625.xyz
           REDEEM_DELAY: "190"
           REDEEM_WINDOW: "900"

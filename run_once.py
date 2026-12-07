@@ -322,6 +322,9 @@ class _BrowserClient:
         self._nd_loop = None
         self._nd_browser = None
         self._nd_tab = None
+        self._fs_ua = None
+        self._fs_cookie_str = ""
+        self._fs_session_cookies = ""
         self.diag = {"engine": None, "titles": [], "cf_at": None, "final": None}
 
     def _import_sync_playwright(self):
@@ -397,6 +400,8 @@ class _BrowserClient:
 
         launched = False
         want = BROWSER_ENGINE
+        if want == "flaresolverr":
+            return self._start_flaresolverr(wait_sec)
         if want == "nodriver":
             return self._start_nodriver(pw_proxy, wait_sec)
         if want in ("auto", "camoufox") and sys.platform != "win32":
@@ -487,6 +492,37 @@ class _BrowserClient:
         except Exception as e:
             self.diag["final"] = "probe-err %s" % str(e)[:60]
             return False
+
+    def _start_flaresolverr(self, wait_sec):
+        self.diag["engine"] = "flaresolverr"
+        fs_url = os.environ.get("FLARESOLVERR_URL", "http://127.0.0.1:8191/v1")
+        payload = {
+            "cmd": "request.get",
+            "url": BASE + "/api/public/announcements",
+            "maxTimeout": int(wait_sec * 1000),
+        }
+        if PROXY_URL:
+            payload["proxy"] = {"url": PROXY_URL}
+        req = urllib.request.Request(
+            fs_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=wait_sec + 15) as r:
+            res = json.loads(r.read().decode("utf-8", "replace"))
+        sol = res.get("solution") or {}
+        self.diag["fs_status"] = res.get("status")
+        self.diag["sol_status"] = sol.get("status")
+        self.diag["fs_msg"] = str(res.get("message") or "")[:120]
+        cookies = sol.get("cookies") or []
+        cf = [c for c in cookies if c.get("name") == "cf_clearance"]
+        self._cf_cookies = cf
+        self._fs_ua = sol.get("userAgent") or UA
+        self._fs_cookie_str = "; ".join("%s=%s" % (c["name"], c["value"]) for c in cookies if c.get("name"))
+        self.diag["final"] = "fs-%s@sol=%s" % (res.get("status"), sol.get("status"))
+        return sol.get("status") == 200
 
     def _start_nodriver(self, pw_proxy, wait_sec):
         import asyncio
@@ -583,6 +619,9 @@ class _BrowserClient:
 
     def reset_session(self, cookie_header=""):
         """切换账号前清空非 cf_* Cookie，并按需注入 0z 导出的会话 Cookie。"""
+        if self._fs_ua is not None:
+            self._fs_session_cookies = cookie_header or ""
+            return
         if not self._ctx:
             return
         self._ctx.clear_cookies()
@@ -600,6 +639,22 @@ class _BrowserClient:
                 self._ctx.add_cookies(add)
 
     def _raw_fetch(self, method, path, obj=None):
+        if self._fs_ua is not None:
+            ck = "; ".join(p for p in (self._fs_cookie_str, self._fs_session_cookies) if p)
+            hdrs = {"User-Agent": self._fs_ua, "Accept": "application/json, text/plain, */*"}
+            if ck:
+                hdrs["Cookie"] = ck
+            data = None
+            if obj is not None:
+                data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                hdrs["Content-Type"] = "application/json"
+            req = urllib.request.Request(BASE + path, data=data, headers=hdrs, method=method)
+            op = build_opener()
+            try:
+                with op.open(req, timeout=25) as r:
+                    return r.status, r.read().decode("utf-8", "replace")
+            except urllib.error.HTTPError as e:
+                return e.code, e.read().decode("utf-8", "replace")
         if self._nd_browser is not None:
             return self._nd_loop.run_until_complete(self._nd_fetch(method, path, obj))
         payload = json.dumps(obj, ensure_ascii=False) if obj is not None else None
