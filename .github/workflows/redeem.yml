@@ -76,6 +76,11 @@ jobs:
       - name: Install patchright
         if: steps.cfg.outputs.has_proxy == 'true'
         run: pip install --quiet patchright
+      - name: Install camoufox for diag
+        if: inputs.diag == 'true'
+        run: |
+          pip install --quiet camoufox[geoip]
+          python -m camoufox fetch
       - name: Run redeem
         env:
           REDEEM_USER: ${{ secrets.REDEEM_USER }}
