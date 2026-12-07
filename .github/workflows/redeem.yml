@@ -15,6 +15,10 @@ on:
         description: "Override checkin window minutes; blank = default"
         required: false
         default: ""
+      diag:
+        description: "Run CF diag"
+        required: false
+        default: ""
 
 concurrency:
   group: redeem-77625
@@ -88,7 +92,9 @@ jobs:
           CHECKIN_UTC_HOURS: ${{ inputs.checkin_hours || '16,4,12' }}
           CHECKIN_WINDOW_MIN: ${{ inputs.checkin_min || '15' }}
         run: |
-          if [ "${{ steps.cfg.outputs.has_proxy }}" = "true" ]; then
+          if [ "${{ inputs.diag }}" = "true" ]; then
+            xvfb-run -a --server-args="-screen 0 1280x800x24" python diag_cf.py
+          elif [ "${{ steps.cfg.outputs.has_proxy }}" = "true" ]; then
             xvfb-run -a --server-args="-screen 0 1280x800x24" python run_once.py
           else
             python run_once.py
