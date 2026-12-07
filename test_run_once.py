@@ -162,5 +162,67 @@ assert STATE["ann_429_sent"] is True
 assert d5.get("targets") == 1
 assert "skipped" not in d5
 
+# 第 6 次：代理 URL 解析 + CF 403 触发浏览器兜底路径（用假 _BrowserClient 验证隔离与调用链）
+px = run_once.parse_proxy("socks5://u1:p%401@1.2.3.4:1080")
+assert px == {"scheme": "socks5", "host": "1.2.3.4", "port": 1080, "user": "u1", "pass": "p@1"}
+assert run_once.is_cf_challenge(403, "<html><title>Just a moment...</title></html>") is True
+assert run_once.is_cf_challenge(200, "Just a moment...") is False
+
+orig_get = run_once.get
+orig_bc = run_once._BrowserClient
+orig_should = run_once._should_try_browser
+
+class FakeBrowser(run_once._BrowserClient):
+    def __init__(self):
+        super().__init__()
+        self.resets = []
+        self.closed = False
+    def start(self, wait_sec=35):
+        return True
+    def reset_session(self, cookie_header=""):
+        self.resets.append(cookie_header)
+        STATE["cur"] = "testuser2" if "testuser2" in cookie_header else "testuser"
+    def request(self, method, path, obj=None):
+        if path == "/api/public/announcements":
+            return 200, json.dumps({"announcements": ANN})
+        if path == "/api/auth/login":
+            STATE["cur"] = obj["username"]
+            STATE["accts"][obj["username"]]["login"] = 1
+            return 200, json.dumps({"ok": True})
+        if path == "/api/auth/me":
+            s = STATE["accts"][STATE["cur"]]
+            return 200, json.dumps({"ok": True, "checkin_enabled": True, "checked_in_today": True, "checkin_points": 5})
+        if path == "/api/account/redeem":
+            STATE["accts"][STATE["cur"]]["redeemed"].append(obj["code"])
+            return 200, json.dumps({"points": 10})
+        return 404, "{}"
+    def close(self):
+        self.closed = True
+
+fake_holder = []
+def make_fake_bc():
+    fb = FakeBrowser()
+    fake_holder.append(fb)
+    return fb
+
+def cf_first_get(op, path, timeout=20, cookie=None):
+    if not isinstance(op, run_once._BrowserClient) and path == "/api/public/announcements":
+        return 403, "<!DOCTYPE html><title>Just a moment...</title>"
+    return orig_get(op, path, timeout=timeout, cookie=cookie)
+
+try:
+    run_once.get = cf_first_get
+    run_once._BrowserClient = make_fake_bc
+    run_once._should_try_browser = lambda: True
+    d6 = invoke()
+    print("run6:", json.dumps(d6, ensure_ascii=False))
+    assert d6["targets"] == 1 and len(d6["accounts"]) == 2
+    assert fake_holder[0].resets == ["", "session=testuser2-token"]
+    assert fake_holder[0].closed is True
+finally:
+    run_once.get = orig_get
+    run_once._BrowserClient = orig_bc
+    run_once._should_try_browser = orig_should
+
 srv.shutdown()
 print("ALL PASS")

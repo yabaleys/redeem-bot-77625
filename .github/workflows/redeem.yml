@@ -28,6 +28,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Check proxy config
+        id: cfg
+        env:
+          PROXY_URL: ${{ secrets.PROXY_URL }}
+        run: |
+          if [ -n "$PROXY_URL" ]; then
+            echo "has_proxy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_proxy=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Cache pip for browser CF bypass
+        if: steps.cfg.outputs.has_proxy == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-patchright-${{ runner.os }}
+      - name: Install patchright
+        if: steps.cfg.outputs.has_proxy == 'true'
+        run: pip install --quiet patchright
       - name: Run redeem
         env:
           REDEEM_USER: ${{ secrets.REDEEM_USER }}
@@ -35,6 +54,7 @@ jobs:
           REDEEM_USER2: ${{ secrets.REDEEM_USER2 }}
           REDEEM_PASS2: ${{ secrets.REDEEM_PASS2 }}
           REDEEM_COOKIE2: ${{ secrets.REDEEM_COOKIE2 }}
+          PROXY_URL: ${{ secrets.PROXY_URL }}
           REDEEM_BASE: https://ly.77625.xyz
           REDEEM_DELAY: "190"
           REDEEM_WINDOW: "900"
@@ -42,4 +62,9 @@ jobs:
           # = UTC 16 / 4 / 12 点的头 10 分钟（00:01 落在 00:00-00:09 内）
           CHECKIN_UTC_HOURS: ${{ inputs.checkin_hours || '16,4,12' }}
           CHECKIN_WINDOW_MIN: ${{ inputs.checkin_min || '10' }}
-        run: python run_once.py
+        run: |
+          if [ "${{ steps.cfg.outputs.has_proxy }}" = "true" ]; then
+            xvfb-run -a --server-args="-screen 0 1280x800x24" python run_once.py
+          else
+            python run_once.py
+          fi
