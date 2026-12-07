@@ -1,0 +1,8 @@
+# 含 API key / 本地调试脚本，禁止进 git
+pause_cron.ps1
+resume_cron.ps1
+timeline.ps1
+timeline2.ps1
+NEXT.md
+__pycache__/
+*.pyc

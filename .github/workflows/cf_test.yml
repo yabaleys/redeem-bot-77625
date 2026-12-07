@@ -1,0 +1,17 @@
+name: CF challenge test (manual)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  cf-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install patchright
+        run: pip install --quiet patchright
+      - name: Run CF test under xvfb
+        run: xvfb-run -a --server-args="-screen 0 1280x800x24" python cf_test.py
