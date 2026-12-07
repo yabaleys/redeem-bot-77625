@@ -649,7 +649,8 @@ class _BrowserClient:
                 data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
                 hdrs["Content-Type"] = "application/json"
             req = urllib.request.Request(BASE + path, data=data, headers=hdrs, method=method)
-            op = make_opener()
+            ph = urllib.request.ProxyHandler({"http": PROXY_URL, "https": PROXY_URL}) if PROXY_URL else urllib.request.ProxyHandler({})
+            op = urllib.request.build_opener(ph)
             try:
                 with op.open(req, timeout=25) as r:
                     return r.status, r.read().decode("utf-8", "replace")
