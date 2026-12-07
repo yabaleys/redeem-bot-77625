@@ -78,7 +78,7 @@ jobs:
       - name: Install camoufox
         if: steps.cfg.outputs.use_mihomo == 'true'
         run: |
-          pip install --quiet "camoufox[geoip]" playwright
+          pip install --quiet "camoufox[geoip]" playwright patchright
           if [ ! -d ~/.cache/camoufox/browsers ]; then
             python -m camoufox fetch
           fi
