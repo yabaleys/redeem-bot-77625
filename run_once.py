@@ -602,6 +602,7 @@ def main():
     result = {"now": now, "targets": 0, "accounts": [], "redeemed": [], "checkin": None}
 
     browser_client = None
+    attempt_diag = {}
     try:
         if FORCE_BROWSER:
             browser_client = _BrowserClient()
@@ -611,10 +612,14 @@ def main():
             pub = opener()
             st, body = get(pub, "/api/public/announcements")
             if is_cf_challenge(st, body) and _should_try_browser():
+                bc = None
                 try:
                     bc = _BrowserClient()
-                    bc.start()
+                    attempt_diag = bc.diag
+                    attempt_diag["start_ok"] = bc.start()
+                    attempt_diag["cf_cookies"] = len(bc._cf_cookies)
                     st2, body2 = get(bc, "/api/public/announcements")
+                    attempt_diag["probe_status"] = st2
                     if st2 == 200:
                         browser_client = bc
                         st, body = st2, body2
@@ -622,13 +627,19 @@ def main():
                         bc.close()
                         st, body = st2, body2
                 except Exception as e:
+                    attempt_diag["exc"] = str(e)[:120]
                     body = ("browser_fallback_err: " + str(e))[:160]
+                    if bc is not None:
+                        try:
+                            bc.close()
+                        except Exception:
+                            pass
 
         if st != 200:
             skip_tag = "announcements_unavailable"
             if is_cf_challenge(st, body) and not PROXY_URL and os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
                 skip_tag = "announcements_unavailable_cf_needs_proxy"
-            dbg = {}
+            dbg = dict(attempt_diag)
             if browser_client is not None:
                 dbg = browser_client.diag
             print(json.dumps({"now": now, "skipped": skip_tag,
