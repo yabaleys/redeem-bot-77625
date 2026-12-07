@@ -78,7 +78,7 @@ jobs:
       - name: Install camoufox
         if: steps.cfg.outputs.use_mihomo == 'true'
         run: |
-          pip install --quiet "camoufox[geoip]" playwright patchright
+          pip install --quiet "camoufox[geoip]" playwright patchright nodriver
           if [ ! -d ~/.cache/camoufox/browsers ]; then
             python -m camoufox fetch
           fi
@@ -93,7 +93,7 @@ jobs:
           REDEEM_PASS2: ${{ secrets.REDEEM_PASS2 }}
           REDEEM_COOKIE2: ${{ secrets.REDEEM_COOKIE2 }}
           PROXY_URL: ${{ secrets.PROXY_URL || (steps.cfg.outputs.use_mihomo == 'true' && 'http://127.0.0.1:7890' || '') }}
-          BROWSER_ENGINE: chrome
+          BROWSER_ENGINE: nodriver
           REDEEM_BASE: https://ly.77625.xyz
           REDEEM_DELAY: "190"
           REDEEM_WINDOW: "900"

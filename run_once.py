@@ -319,6 +319,9 @@ class _BrowserClient:
         self._page = None
         self._bridge = None
         self._cf_cookies = []
+        self._nd_loop = None
+        self._nd_browser = None
+        self._nd_tab = None
         self.diag = {"engine": None, "titles": [], "cf_at": None, "final": None}
 
     def _import_sync_playwright(self):
@@ -394,6 +397,8 @@ class _BrowserClient:
 
         launched = False
         want = BROWSER_ENGINE
+        if want == "nodriver":
+            return self._start_nodriver(pw_proxy, wait_sec)
         if want in ("auto", "camoufox") and sys.platform != "win32":
             try:
                 self._launch_camoufox(pw_proxy)
@@ -483,6 +488,94 @@ class _BrowserClient:
             self.diag["final"] = "probe-err %s" % str(e)[:60]
             return False
 
+    def _start_nodriver(self, pw_proxy, wait_sec):
+        import asyncio
+        import nodriver as uc
+
+        self._nd_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._nd_loop)
+        args = [
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--use-gl=angle",
+            "--use-angle=swiftshader",
+            "--enable-webgl",
+            "--enable-unsafe-swiftshader",
+            "--ignore-gpu-blocklist",
+            "--lang=zh-CN",
+        ]
+        if pw_proxy and pw_proxy.get("server"):
+            args.append("--proxy-server=" + pw_proxy["server"])
+
+        async def _boot():
+            self._nd_browser = await uc.start(headless=False, browser_args=args)
+            self.diag["engine"] = "nodriver"
+            self._nd_tab = await self._nd_browser.get(BASE + "/")
+            t0 = time.time()
+            deadline = t0 + wait_sec
+            last_probe = 0.0
+            while time.time() < deadline:
+                await asyncio.sleep(1.5)
+                try:
+                    title = await self._nd_tab.evaluate("document.title")
+                except Exception:
+                    title = ""
+                try:
+                    url = await self._nd_tab.evaluate("location.href")
+                except Exception:
+                    url = ""
+                if time.time() - last_probe >= 10:
+                    last_probe = time.time()
+                    self.diag["titles"].append([round(time.time() - t0, 1), str(title or "")[:40], str(url or "")[:60]])
+                try:
+                    cookies = await self._nd_browser.cookies.get_all()
+                except Exception:
+                    cookies = []
+                cf = [c for c in cookies if getattr(c, "name", "") == "cf_clearance"]
+                if cf and self.diag["cf_at"] is None:
+                    self.diag["cf_at"] = round(time.time() - t0, 1)
+                    self.diag["titles"].append([self.diag["cf_at"], str(title or "")[:40]])
+                low = str(title or "").lower()
+                still_cf = (
+                    not title
+                    or "just a moment" in low
+                    or "请稍候" in str(title)
+                    or "잠시만" in str(title)
+                    or low.startswith("loading ")
+                    or "attention required" in low
+                )
+                if cf and not still_cf:
+                    for _ in range(3):
+                        st, _ = await self._nd_fetch("GET", "/api/public/announcements")
+                        if st == 200:
+                            self._cf_cookies = [c for c in await self._nd_browser.cookies.get_all() if getattr(c, "name", "").startswith("cf_")]
+                            self.diag["final"] = "ok@%.1fs" % (time.time() - t0)
+                            return True
+                        await asyncio.sleep(1.2)
+            st, _ = await self._nd_fetch("GET", "/api/public/announcements")
+            self._cf_cookies = [c for c in await self._nd_browser.cookies.get_all() if getattr(c, "name", "").startswith("cf_")]
+            self.diag["final"] = "last-probe-%d@%.1fs" % (st, time.time() - t0)
+            return st == 200
+
+        return self._nd_loop.run_until_complete(_boot())
+
+    async def _nd_fetch(self, method, path, obj=None):
+        payload = json.dumps(obj, ensure_ascii=False) if obj is not None else None
+        js = """(async () => {
+            const opts = {method: %s, credentials: 'same-origin'};
+            const payload = %s;
+            if (payload !== null) {
+                opts.headers = {'Content-Type': 'application/json'};
+                opts.body = payload;
+            }
+            const r = await fetch(%s, opts);
+            const text = await r.text();
+            return JSON.stringify({status: r.status, text});
+        })()""" % (json.dumps(method), json.dumps(payload), json.dumps(path))
+        raw = await self._nd_tab.evaluate(js, await_promise=True)
+        res = json.loads(raw) if isinstance(raw, str) else raw
+        return int(res["status"]), res["text"]
+
     def reset_session(self, cookie_header=""):
         """切换账号前清空非 cf_* Cookie，并按需注入 0z 导出的会话 Cookie。"""
         if not self._ctx:
@@ -502,6 +595,8 @@ class _BrowserClient:
                 self._ctx.add_cookies(add)
 
     def _raw_fetch(self, method, path, obj=None):
+        if self._nd_browser is not None:
+            return self._nd_loop.run_until_complete(self._nd_fetch(method, path, obj))
         payload = json.dumps(obj, ensure_ascii=False) if obj is not None else None
         res = self._page.evaluate(
             """async ([method, path, payload]) => {
@@ -537,6 +632,16 @@ class _BrowserClient:
         return last
 
     def close(self):
+        if self._nd_browser is not None:
+            try:
+                self._nd_browser.stop()
+            except Exception:
+                pass
+            try:
+                if self._nd_loop and not self._nd_loop.is_closed():
+                    self._nd_loop.close()
+            except Exception:
+                pass
         try:
             if self._browser:
                 self._browser.close()
