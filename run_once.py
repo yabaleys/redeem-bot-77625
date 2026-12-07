@@ -510,8 +510,16 @@ class _BrowserClient:
             method="POST",
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=wait_sec + 15) as r:
-            res = json.loads(r.read().decode("utf-8", "replace"))
+        res = None
+        for attempt in range(2):
+            try:
+                with opener.open(req, timeout=wait_sec + 15) as r:
+                    res = json.loads(r.read().decode("utf-8", "replace"))
+                break
+            except Exception as e:
+                if attempt == 1:
+                    raise
+                time.sleep(3)
         sol = res.get("solution") or {}
         self.diag["fs_status"] = res.get("status")
         self.diag["sol_status"] = sol.get("status")
