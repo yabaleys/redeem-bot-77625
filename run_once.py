@@ -175,10 +175,12 @@ def post(op, path, obj=None, timeout=20, cookie=None):
 
 
 def is_cf_challenge(status, body):
+    """CF Managed Challenge 页面，或站点自身 WAF 风控 JSON（同一出口 IP 被判定异常）。"""
     if status not in (403, 503):
         return False
     b = body or ""
-    return ("Just a moment" in b or "challenge-platform" in b or "__cf_chl" in b or "请稍候" in b)
+    return ("Just a moment" in b or "challenge-platform" in b or "__cf_chl" in b
+            or "请稍候" in b or "异常调用行为" in b)
 
 
 class _Socks5HttpBridge:
@@ -312,6 +314,7 @@ class _BrowserClient:
         self._page = None
         self._bridge = None
         self._cf_cookies = []
+        self.diag = {"engine": None, "titles": [], "cf_at": None, "final": None}
 
     def _import_sync_playwright(self):
         try:
@@ -328,6 +331,7 @@ class _BrowserClient:
             kw["proxy"] = pw_proxy
         self._cm = Camoufox(**kw)
         obj = self._cm.__enter__()
+        self.diag["engine"] = "camoufox"
         self._page = obj.new_page()
         self._ctx = self._page.context
         self._browser = obj if hasattr(obj, "new_context") else None
@@ -365,11 +369,12 @@ class _BrowserClient:
 
         self._browser = self._p.chromium.launch(**launch_kw)
         self._ctx = self._browser.new_context(locale="zh-CN", timezone_id="Asia/Shanghai")
+        self.diag["engine"] = "patchright" if is_patchright else "playwright-chrome"
         if not is_patchright:
             self._ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
         self._page = self._ctx.new_page()
 
-    def start(self, wait_sec=40):
+    def start(self, wait_sec=90):
         px = parse_proxy(PROXY_URL)
         pw_proxy = None
         if px:
@@ -392,7 +397,7 @@ class _BrowserClient:
         if not launched:
             self._launch_chromium(pw_proxy)
 
-        self._page.goto(BASE + "/", wait_until="domcontentloaded", timeout=45000)
+        self._page.goto(BASE + "/", wait_until="load", timeout=60000)
         t0 = time.time()
         deadline = t0 + wait_sec
         last_click = 0.0
@@ -407,6 +412,9 @@ class _BrowserClient:
             except Exception:
                 cookies = []
             cf = [c for c in cookies if c.get("name") == "cf_clearance"]
+            if cf and self.diag["cf_at"] is None:
+                self.diag["cf_at"] = round(time.time() - t0, 1)
+                self.diag["titles"].append([self.diag["cf_at"], (title or "")[:40]])
             low = (title or "").lower()
             still_cf = (
                 not title
@@ -417,13 +425,17 @@ class _BrowserClient:
                 or "attention required" in low
             )
             if cf and not still_cf:
-                try:
-                    st, _ = self._raw_fetch("GET", "/api/public/announcements")
+                # 页面已过挑战：连续探测，fetch 可能因 document 仍在替换而失败一次
+                for _ in range(3):
+                    try:
+                        st, _ = self._raw_fetch("GET", "/api/public/announcements")
+                    except Exception:
+                        st = 0
                     if st == 200:
                         self._cf_cookies = [c for c in self._ctx.cookies() if c.get("name", "").startswith("cf_")]
+                        self.diag["final"] = "ok@%.1fs" % (time.time() - t0)
                         return True
-                except Exception:
-                    pass
+                    self._page.wait_for_timeout(1200)
             if not cf and (time.time() - t0) >= 4.0 and (time.time() - last_click) >= 6.0:
                 for fr in self._page.frames:
                     if "challenges.cloudflare.com" in (fr.url or ""):
@@ -439,8 +451,10 @@ class _BrowserClient:
         try:
             st, _ = self._raw_fetch("GET", "/api/public/announcements")
             self._cf_cookies = [c for c in self._ctx.cookies() if c.get("name", "").startswith("cf_")]
+            self.diag["final"] = "last-probe-%d@%.1fs" % (st, time.time() - t0)
             return st == 200
-        except Exception:
+        except Exception as e:
+            self.diag["final"] = "probe-err %s" % str(e)[:60]
             return False
 
     def reset_session(self, cookie_header=""):
@@ -614,8 +628,11 @@ def main():
             skip_tag = "announcements_unavailable"
             if is_cf_challenge(st, body) and not PROXY_URL and os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
                 skip_tag = "announcements_unavailable_cf_needs_proxy"
+            dbg = {}
+            if browser_client is not None:
+                dbg = browser_client.diag
             print(json.dumps({"now": now, "skipped": skip_tag,
-                              "status": st, "detail": body[:160]}, ensure_ascii=False))
+                              "status": st, "detail": body[:160], "diag": dbg}, ensure_ascii=False))
             return
 
         anns = (json.loads(body).get("announcements") or [])
