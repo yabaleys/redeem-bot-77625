@@ -15,10 +15,6 @@ on:
         description: "Override checkin window minutes; blank = default"
         required: false
         default: ""
-      diag:
-        description: "Run CF diag"
-        required: false
-        default: ""
 
 concurrency:
   group: redeem-77625
@@ -72,15 +68,20 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-patchright-${{ runner.os }}
-      - name: Install patchright
+          key: pip-camoufox-${{ runner.os }}-v1
+      - name: Cache camoufox browser
         if: steps.cfg.outputs.has_proxy == 'true'
-        run: pip install --quiet patchright
-      - name: Install camoufox for diag
-        if: inputs.diag == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/camoufox
+          key: camoufox-browser-${{ runner.os }}-v1
+      - name: Install camoufox
+        if: steps.cfg.outputs.has_proxy == 'true'
         run: |
-          pip install --quiet camoufox[geoip]
-          python -m camoufox fetch
+          pip install --quiet "camoufox[geoip]"
+          if [ ! -d ~/.cache/camoufox/browsers ]; then
+            python -m camoufox fetch
+          fi
       - name: Run redeem
         env:
           REDEEM_USER: ${{ secrets.REDEEM_USER }}
@@ -97,9 +98,7 @@ jobs:
           CHECKIN_UTC_HOURS: ${{ inputs.checkin_hours || '16,4,12' }}
           CHECKIN_WINDOW_MIN: ${{ inputs.checkin_min || '15' }}
         run: |
-          if [ "${{ inputs.diag }}" = "true" ]; then
-            xvfb-run -a --server-args="-screen 0 1280x800x24" python diag_cf.py
-          elif [ "${{ steps.cfg.outputs.has_proxy }}" = "true" ]; then
+          if [ "${{ steps.cfg.outputs.has_proxy }}" = "true" ]; then
             xvfb-run -a --server-args="-screen 0 1280x800x24" python run_once.py
           else
             python run_once.py

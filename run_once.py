@@ -301,7 +301,7 @@ class _Socks5HttpBridge:
 
 
 class _BrowserClient:
-    """用真实 Chrome（patchright 优先，playwright 兜底）过 Cloudflare Managed Challenge，
+    """用隐身真实浏览器（Linux 优先 Camoufox，其余/兜底用 patchright/playwright Chrome）过 Cloudflare Managed Challenge，
     并在同源页面上下文内执行 fetch，保证 TLS 指纹与 cf_clearance 完全一致。"""
 
     def __init__(self):
@@ -321,21 +321,29 @@ class _BrowserClient:
             from playwright.sync_api import sync_playwright
             return sync_playwright, False
 
-    def start(self, wait_sec=35):
-        sync_playwright, is_patchright = self._import_sync_playwright()
-        px = parse_proxy(PROXY_URL)
-        pw_proxy = None
-        if px:
-            if px["scheme"] in ("socks5", "socks5h") and px["user"] is not None:
-                self._bridge = _Socks5HttpBridge(px)
-                pw_proxy = {"server": "http://127.0.0.1:%d" % self._bridge.port}
-            else:
-                pw_proxy = {"server": "%s://%s:%d" % (px["scheme"], px["host"], px["port"])}
-                if px["user"] is not None:
-                    pw_proxy["username"] = px["user"]
-                    pw_proxy["password"] = px["pass"] or ""
+    def _launch_camoufox(self, pw_proxy):
+        from camoufox.sync_api import Camoufox
+        kw = dict(headless=False, geoip=True, humanize=True)
+        if pw_proxy:
+            kw["proxy"] = pw_proxy
+        self._cm = Camoufox(**kw)
+        obj = self._cm.__enter__()
+        self._page = obj.new_page()
+        self._ctx = self._page.context
+        self._browser = obj if hasattr(obj, "new_context") else None
 
-        args = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"]
+    def _launch_chromium(self, pw_proxy):
+        sync_playwright, is_patchright = self._import_sync_playwright()
+        args = [
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-blink-features=AutomationControlled",
+            "--use-gl=angle",
+            "--use-angle=swiftshader",
+            "--enable-webgl",
+            "--enable-unsafe-swiftshader",
+            "--ignore-gpu-blocklist",
+        ]
         if sys.platform == "win32":
             args.append("--window-position=-32000,-32000")
 
@@ -361,23 +369,79 @@ class _BrowserClient:
             self._ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
         self._page = self._ctx.new_page()
 
+    def start(self, wait_sec=40):
+        px = parse_proxy(PROXY_URL)
+        pw_proxy = None
+        if px:
+            if px["scheme"] in ("socks5", "socks5h") and px["user"] is not None:
+                self._bridge = _Socks5HttpBridge(px)
+                pw_proxy = {"server": "http://127.0.0.1:%d" % self._bridge.port}
+            else:
+                pw_proxy = {"server": "%s://%s:%d" % (px["scheme"], px["host"], px["port"])}
+                if px["user"] is not None:
+                    pw_proxy["username"] = px["user"]
+                    pw_proxy["password"] = px["pass"] or ""
+
+        launched = False
+        if sys.platform != "win32":
+            try:
+                self._launch_camoufox(pw_proxy)
+                launched = True
+            except ImportError:
+                pass
+        if not launched:
+            self._launch_chromium(pw_proxy)
+
         self._page.goto(BASE + "/", wait_until="domcontentloaded", timeout=45000)
-        deadline = time.time() + wait_sec
+        t0 = time.time()
+        deadline = t0 + wait_sec
+        last_click = 0.0
         while time.time() < deadline:
             self._page.wait_for_timeout(1500)
             try:
                 title = self._page.title()
             except Exception:
                 title = ""
-            cookies = self._ctx.cookies()
+            try:
+                cookies = self._ctx.cookies()
+            except Exception:
+                cookies = []
             cf = [c for c in cookies if c.get("name") == "cf_clearance"]
-            if cf and title not in ("Just a moment...", "请稍候…"):
-                self._cf_cookies = [c for c in cookies if c.get("name", "").startswith("cf_")]
-                return True
-        # 再做一次实际 fetch 探测，以防站点不需要 cf_clearance 或 title 为空
-        st, _ = self._raw_fetch("GET", "/api/public/announcements")
-        self._cf_cookies = [c for c in self._ctx.cookies() if c.get("name", "").startswith("cf_")]
-        return st == 200
+            low = (title or "").lower()
+            still_cf = (
+                not title
+                or "just a moment" in low
+                or "请稍候" in title
+                or "잠시만" in title
+                or low.startswith("loading ")
+                or "attention required" in low
+            )
+            if cf and not still_cf:
+                try:
+                    st, _ = self._raw_fetch("GET", "/api/public/announcements")
+                    if st == 200:
+                        self._cf_cookies = [c for c in self._ctx.cookies() if c.get("name", "").startswith("cf_")]
+                        return True
+                except Exception:
+                    pass
+            if not cf and (time.time() - t0) >= 4.0 and (time.time() - last_click) >= 6.0:
+                for fr in self._page.frames:
+                    if "challenges.cloudflare.com" in (fr.url or ""):
+                        try:
+                            box = fr.frame_element().bounding_box()
+                            if box and box["width"] > 0 and box["height"] > 0:
+                                self._page.mouse.click(box["x"] + 28, box["y"] + box["height"] / 2)
+                                last_click = time.time()
+                                break
+                        except Exception:
+                            pass
+        # 再做一次实际 fetch 探测，以防站点不需要 cf_clearance 或 title 刚完成跳转
+        try:
+            st, _ = self._raw_fetch("GET", "/api/public/announcements")
+            self._cf_cookies = [c for c in self._ctx.cookies() if c.get("name", "").startswith("cf_")]
+            return st == 200
+        except Exception:
+            return False
 
     def reset_session(self, cookie_header=""):
         """切换账号前清空非 cf_* Cookie，并按需注入 0z 导出的会话 Cookie。"""
