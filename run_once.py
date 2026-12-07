@@ -508,7 +508,12 @@ class _BrowserClient:
             args.append("--proxy-server=" + pw_proxy["server"])
 
         async def _boot():
-            self._nd_browser = await uc.start(headless=False, browser_args=args)
+            import shutil
+            exe = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+            kw = dict(headless=False, sandbox=False, browser_args=args)
+            if exe:
+                kw["browser_executable_path"] = exe
+            self._nd_browser = await uc.start(**kw)
             self.diag["engine"] = "nodriver"
             self._nd_tab = await self._nd_browser.get(BASE + "/")
             t0 = time.time()
