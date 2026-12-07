@@ -397,16 +397,27 @@ class _BrowserClient:
         if not launched:
             self._launch_chromium(pw_proxy)
 
-        self._page.goto(BASE + "/", wait_until="load", timeout=60000)
+        try:
+            self._page.goto(BASE + "/", wait_until="load", timeout=60000)
+        except Exception as e:
+            self.diag["goto_err"] = str(e)[:120]
         t0 = time.time()
         deadline = t0 + wait_sec
         last_click = 0.0
+        last_probe = 0
         while time.time() < deadline:
             self._page.wait_for_timeout(1500)
             try:
                 title = self._page.title()
             except Exception:
                 title = ""
+            try:
+                url = self._page.url
+            except Exception:
+                url = ""
+            if time.time() - last_probe >= 10:
+                last_probe = time.time()
+                self.diag["titles"].append([round(time.time() - t0, 1), (title or "")[:40], (url or "")[:60]])
             try:
                 cookies = self._ctx.cookies()
             except Exception:
