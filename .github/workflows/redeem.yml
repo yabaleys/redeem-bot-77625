@@ -32,12 +32,37 @@ jobs:
         id: cfg
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}
+          PROXY_NODE: ${{ secrets.PROXY_NODE }}
         run: |
           if [ -n "$PROXY_URL" ]; then
             echo "has_proxy=true" >> "$GITHUB_OUTPUT"
+            echo "use_mihomo=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$PROXY_NODE" ]; then
+            echo "has_proxy=true" >> "$GITHUB_OUTPUT"
+            echo "use_mihomo=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_proxy=false" >> "$GITHUB_OUTPUT"
+            echo "use_mihomo=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Cache mihomo core
+        if: steps.cfg.outputs.use_mihomo == 'true'
+        uses: actions/cache@v4
+        with:
+          path: /tmp/mihomo-bin
+          key: mihomo-v1.19.34-linux-amd64-v1
+      - name: Start mihomo proxy from PROXY_NODE
+        if: steps.cfg.outputs.use_mihomo == 'true'
+        env:
+          PROXY_NODE: ${{ secrets.PROXY_NODE }}
+          MIHOMO_BIN: /tmp/mihomo-bin/mihomo
+        run: |
+          mkdir -p /tmp/mihomo-bin /tmp/mihomo-work
+          if [ ! -x /tmp/mihomo-bin/mihomo ]; then
+            curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1-v1.19.34.gz" -o /tmp/mihomo.gz
+            gzip -d -c /tmp/mihomo.gz > /tmp/mihomo-bin/mihomo
+            chmod +x /tmp/mihomo-bin/mihomo
+          fi
+          python start_mihomo.py /tmp/mihomo-work/cfg.json
       - name: Cache pip for browser CF bypass
         if: steps.cfg.outputs.has_proxy == 'true'
         uses: actions/cache@v4
@@ -54,17 +79,23 @@ jobs:
           REDEEM_USER2: ${{ secrets.REDEEM_USER2 }}
           REDEEM_PASS2: ${{ secrets.REDEEM_PASS2 }}
           REDEEM_COOKIE2: ${{ secrets.REDEEM_COOKIE2 }}
-          PROXY_URL: ${{ secrets.PROXY_URL }}
+          PROXY_URL: ${{ secrets.PROXY_URL || (steps.cfg.outputs.use_mihomo == 'true' && 'http://127.0.0.1:7890' || '') }}
           REDEEM_BASE: https://ly.77625.xyz
           REDEEM_DELAY: "190"
-          REDEEM_WINDOW: "1860"
+          REDEEM_WINDOW: "900"
           # 默认北京时间 00:01 / 12:00 / 20:00
-          # = UTC 16 / 4 / 12 点的头 35 分钟（覆盖每 30 分钟触发）
+          # = UTC 16 / 4 / 12 点的头 15 分钟
           CHECKIN_UTC_HOURS: ${{ inputs.checkin_hours || '16,4,12' }}
-          CHECKIN_WINDOW_MIN: ${{ inputs.checkin_min || '35' }}
+          CHECKIN_WINDOW_MIN: ${{ inputs.checkin_min || '15' }}
         run: |
           if [ "${{ steps.cfg.outputs.has_proxy }}" = "true" ]; then
             xvfb-run -a --server-args="-screen 0 1280x800x24" python run_once.py
           else
             python run_once.py
+          fi
+      - name: Stop mihomo
+        if: always() && steps.cfg.outputs.use_mihomo == 'true'
+        run: |
+          if [ -f /tmp/mihomo-work/mihomo.pid ]; then
+            kill "$(cat /tmp/mihomo-work/mihomo.pid)" || true
           fi
