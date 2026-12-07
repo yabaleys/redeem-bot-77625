@@ -57,11 +57,11 @@ jobs:
           PROXY_URL: ${{ secrets.PROXY_URL }}
           REDEEM_BASE: https://ly.77625.xyz
           REDEEM_DELAY: "190"
-          REDEEM_WINDOW: "900"
+          REDEEM_WINDOW: "1860"
           # 默认北京时间 00:01 / 12:00 / 20:00
-          # = UTC 16 / 4 / 12 点的头 10 分钟（00:01 落在 00:00-00:09 内）
+          # = UTC 16 / 4 / 12 点的头 35 分钟（覆盖每 30 分钟触发）
           CHECKIN_UTC_HOURS: ${{ inputs.checkin_hours || '16,4,12' }}
-          CHECKIN_WINDOW_MIN: ${{ inputs.checkin_min || '10' }}
+          CHECKIN_WINDOW_MIN: ${{ inputs.checkin_min || '35' }}
         run: |
           if [ "${{ steps.cfg.outputs.has_proxy }}" = "true" ]; then
             xvfb-run -a --server-args="-screen 0 1280x800x24" python run_once.py
