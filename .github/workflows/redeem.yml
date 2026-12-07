@@ -76,11 +76,14 @@ jobs:
           path: ~/.cache/camoufox
           key: camoufox-browser-${{ runner.os }}-v1
       - name: Install camoufox
-        if: steps.cfg.outputs.has_proxy == 'true'
+        if: steps.cfg.outputs.use_mihomo == 'true'
         run: |
-          pip install --quiet "camoufox[geoip]"
+          pip install --quiet "camoufox[geoip]" playwright
           if [ ! -d ~/.cache/camoufox/browsers ]; then
             python -m camoufox fetch
+          fi
+          if ! command -v google-chrome >/dev/null 2>&1 && [ ! -x /opt/google/chrome/chrome ]; then
+            python -m playwright install chrome
           fi
       - name: Run redeem
         env:
@@ -90,6 +93,7 @@ jobs:
           REDEEM_PASS2: ${{ secrets.REDEEM_PASS2 }}
           REDEEM_COOKIE2: ${{ secrets.REDEEM_COOKIE2 }}
           PROXY_URL: ${{ secrets.PROXY_URL || (steps.cfg.outputs.use_mihomo == 'true' && 'http://127.0.0.1:7890' || '') }}
+          BROWSER_ENGINE: chrome
           REDEEM_BASE: https://ly.77625.xyz
           REDEEM_DELAY: "190"
           REDEEM_WINDOW: "900"

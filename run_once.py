@@ -22,6 +22,8 @@ USER = os.environ.get("REDEEM_USER", "")
 PASS = os.environ.get("REDEEM_PASS", "")
 PROXY_URL = os.environ.get("PROXY_URL", "").strip()
 FORCE_BROWSER = os.environ.get("FORCE_BROWSER", "").strip() == "1"
+# camoufox（改版 Firefox）| chrome（真实 Chrome，需已安装）| auto（Linux 优先 camoufox，失败回退 Chrome）
+BROWSER_ENGINE = os.environ.get("BROWSER_ENGINE", "auto").strip().lower()
 TZ8 = 8 * 3600
 UA = {"User-Agent": "redeem-gh/1.0", "Content-Type": "application/json"}
 
@@ -388,12 +390,14 @@ class _BrowserClient:
                     pw_proxy["password"] = px["pass"] or ""
 
         launched = False
-        if sys.platform != "win32":
+        want = BROWSER_ENGINE
+        if want in ("auto", "camoufox") and sys.platform != "win32":
             try:
                 self._launch_camoufox(pw_proxy)
                 launched = True
             except ImportError:
-                pass
+                if want == "camoufox":
+                    raise
         if not launched:
             self._launch_chromium(pw_proxy)
 
