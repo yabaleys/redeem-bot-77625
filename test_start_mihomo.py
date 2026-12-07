@@ -36,7 +36,7 @@ cfg1 = start_mihomo.build_config(raw_json, port=17890)
 assert cfg1["mixed-port"] == 17890
 assert len(cfg1["proxies"]) == 2
 assert cfg1["proxies"][0]["ech-opts"]["enable"] is True
-assert cfg1["proxy-groups"][0]["type"] == "url-test"
+assert cfg1["proxy-groups"][0]["type"] == "fallback"
 assert cfg1["proxy-groups"][0]["proxies"] == ["SIN-SG-44M", "NRT-JP"]
 assert cfg1["rules"] == ["MATCH,AUTO"]
 

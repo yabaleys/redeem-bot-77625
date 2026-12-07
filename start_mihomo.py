@@ -138,22 +138,21 @@ def build_config(raw, port=7890):
     names = [n["name"] for n in nodes]
     group = {
         "name": "AUTO",
-        "type": "url-test" if len(names) > 1 else "select",
+        "type": "fallback" if len(names) > 1 else "select",
         "proxies": names,
     }
     if len(names) > 1:
         group["url"] = "https://www.gstatic.com/generate_204"
-        group["interval"] = 120
-        group["tolerance"] = 150
-        group["lazy"] = False
+        group["interval"] = 300
+        group["lazy"] = True
     return {
         "mixed-port": port,
         "allow-lan": False,
         "mode": "rule",
         "log-level": "warning",
         "ipv6": False,
-        "unified-delay": True,
-        "tcp-concurrent": True,
+        "unified-delay": False,
+        "tcp-concurrent": False,
         "dns": {
             "enable": True,
             "ipv6": False,
