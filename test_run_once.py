@@ -172,11 +172,13 @@ orig_get = run_once.get
 orig_bc = run_once._BrowserClient
 orig_should = run_once._should_try_browser
 
-class FakeBrowser(run_once._BrowserClient):
+class FakeBrowser(orig_bc):
+    instances = []
     def __init__(self):
         super().__init__()
         self.resets = []
         self.closed = False
+        FakeBrowser.instances.append(self)
     def start(self, wait_sec=35):
         return True
     def reset_session(self, cookie_header=""):
@@ -190,7 +192,6 @@ class FakeBrowser(run_once._BrowserClient):
             STATE["accts"][obj["username"]]["login"] = 1
             return 200, json.dumps({"ok": True})
         if path == "/api/auth/me":
-            s = STATE["accts"][STATE["cur"]]
             return 200, json.dumps({"ok": True, "checkin_enabled": True, "checked_in_today": True, "checkin_points": 5})
         if path == "/api/account/redeem":
             STATE["accts"][STATE["cur"]]["redeemed"].append(obj["code"])
@@ -199,26 +200,20 @@ class FakeBrowser(run_once._BrowserClient):
     def close(self):
         self.closed = True
 
-fake_holder = []
-def make_fake_bc():
-    fb = FakeBrowser()
-    fake_holder.append(fb)
-    return fb
-
 def cf_first_get(op, path, timeout=20, cookie=None):
-    if not isinstance(op, run_once._BrowserClient) and path == "/api/public/announcements":
+    if not isinstance(op, orig_bc) and path == "/api/public/announcements":
         return 403, "<!DOCTYPE html><title>Just a moment...</title>"
     return orig_get(op, path, timeout=timeout, cookie=cookie)
 
 try:
     run_once.get = cf_first_get
-    run_once._BrowserClient = make_fake_bc
+    run_once._BrowserClient = FakeBrowser
     run_once._should_try_browser = lambda: True
     d6 = invoke()
     print("run6:", json.dumps(d6, ensure_ascii=False))
     assert d6["targets"] == 1 and len(d6["accounts"]) == 2
-    assert fake_holder[0].resets == ["", "session=testuser2-token"]
-    assert fake_holder[0].closed is True
+    assert FakeBrowser.instances[0].resets == ["", "session=testuser2-token"]
+    assert FakeBrowser.instances[0].closed is True
 finally:
     run_once.get = orig_get
     run_once._BrowserClient = orig_bc
