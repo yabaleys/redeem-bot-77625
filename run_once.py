@@ -12,8 +12,11 @@
 import sys, os, json, re, time, base64, socket, struct, select, threading
 import calendar, http.cookiejar, urllib.request, urllib.error, urllib.parse
 
-sys.stdout.reconfigure(encoding="utf-8")
-sys.stderr.reconfigure(encoding="utf-8")
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
 
 BASE = os.environ.get("REDEEM_BASE", "https://ly.77625.xyz").rstrip("/")
 DELAY = int(os.environ.get("REDEEM_DELAY", "190"))    # >=185s，避开 3min 蜜罐封禁
@@ -409,6 +412,7 @@ class _BrowserClient:
         deadline = t0 + wait_sec
         last_click = 0.0
         last_probe = 0
+        reloaded = False
         while time.time() < deadline:
             self._page.wait_for_timeout(1500)
             try:
@@ -439,6 +443,13 @@ class _BrowserClient:
                 or low.startswith("loading ")
                 or "attention required" in low
             )
+            if cf and still_cf and not reloaded and (time.time() - t0) >= (self.diag["cf_at"] + 8.0):
+                reloaded = True
+                self.diag["reloaded_at"] = round(time.time() - t0, 1)
+                try:
+                    self._page.goto(BASE + "/", wait_until="domcontentloaded", timeout=20000)
+                except Exception as e:
+                    self.diag["reload_err"] = str(e)[:80]
             if cf and not still_cf:
                 # 页面已过挑战：连续探测，fetch 可能因 document 仍在替换而失败一次
                 for _ in range(3):
@@ -600,7 +611,7 @@ def run_account(acct, targets, win, browser_client=None):
 
         for aid, age, codes in targets:
             for c in codes:
-                rec = {"announcement": aid, "code": c[:4] + "...", "age_sec": age}
+                rec = {"announcement": aid, "code": c[:4] + "...", "full": c, "age_sec": age}
                 try:
                     st, rbody = post(op, "/api/account/redeem", {"code": c}, cookie=ck)
                     rec.update({"status": st, "body": rbody[:160]})
