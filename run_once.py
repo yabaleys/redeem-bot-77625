@@ -10,7 +10,7 @@
   自动启动真实 Chrome（patchright/playwright）通过 JS 挑战并在浏览器上下文内完成全部请求。
 """
 import sys, os, json, re, time, base64, socket, struct, select, threading
-import calendar, http.cookiejar, urllib.request, urllib.error, urllib.parse
+import calendar, http.cookiejar, http.cookies, urllib.request, urllib.error, urllib.parse
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -325,6 +325,7 @@ class _BrowserClient:
         self._fs_ua = None
         self._fs_cookie_str = ""
         self._fs_session_cookies = ""
+        self._fs_jar = {}   # FlareSolverr 模式下保存登录/会话 Cookie（name -> value）
         self.diag = {"engine": None, "titles": [], "cf_at": None, "final": None}
 
     def _import_sync_playwright(self):
@@ -628,6 +629,7 @@ class _BrowserClient:
     def reset_session(self, cookie_header=""):
         """切换账号前清空非 cf_* Cookie，并按需注入 0z 导出的会话 Cookie。"""
         if self._fs_ua is not None:
+            self._fs_jar = {}   # 换账号：清掉上一个账号的登录态
             self._fs_session_cookies = cookie_header or ""
             return
         if not self._ctx:
@@ -646,9 +648,38 @@ class _BrowserClient:
             if add:
                 self._ctx.add_cookies(add)
 
+    def _absorb_set_cookie(self, resp):
+        """FlareSolverr 模式：从响应头收集 Set-Cookie，供后续请求带上（登录态关键）。"""
+        headers = resp.headers if hasattr(resp, "headers") else None
+        if not headers:
+            return
+        raw = []
+        try:
+            raw = headers.get_all("Set-Cookie") or []
+        except Exception:
+            v = headers.get("Set-Cookie")
+            if v:
+                raw = [v]
+        for line in raw:
+            try:
+                parsed = http.cookies.SimpleCookie()
+                parsed.load(line.split(";", 1)[0] + ";")
+                for k, m in parsed.items():
+                    if m.value == "":
+                        self._fs_jar.pop(k, None)
+                    else:
+                        self._fs_jar[k] = m.value
+            except Exception:
+                pass
+
     def _raw_fetch(self, method, path, obj=None):
         if self._fs_ua is not None:
-            ck = "; ".join(p for p in (self._fs_cookie_str, self._fs_session_cookies) if p)
+            parts = [self._fs_cookie_str]
+            if self._fs_jar:
+                parts.append("; ".join("%s=%s" % (k, v) for k, v in self._fs_jar.items()))
+            if self._fs_session_cookies:
+                parts.append(self._fs_session_cookies)
+            ck = "; ".join(p for p in parts if p)
             hdrs = {"User-Agent": self._fs_ua, "Accept": "application/json, text/plain, */*"}
             if ck:
                 hdrs["Cookie"] = ck
@@ -661,8 +692,10 @@ class _BrowserClient:
             op = urllib.request.build_opener(ph)
             try:
                 with op.open(req, timeout=25) as r:
+                    self._absorb_set_cookie(r)
                     return r.status, r.read().decode("utf-8", "replace")
             except urllib.error.HTTPError as e:
+                self._absorb_set_cookie(e)
                 return e.code, e.read().decode("utf-8", "replace")
         if self._nd_browser is not None:
             return self._nd_loop.run_until_complete(self._nd_fetch(method, path, obj))
