@@ -1,0 +1,27 @@
+name: probe redeem chain
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Start FlareSolverr
+        run: |
+          docker run -d --name flaresolverr --network host -e LOG_LEVEL=info ghcr.io/flaresolverr/flaresolverr:latest
+          for i in $(seq 1 30); do
+            if curl -s http://127.0.0.1:8191/health | grep -q ok; then echo "flaresolverr ready"; break; fi
+            sleep 1
+          done
+      - name: Run probe
+        env:
+          REDEEM_USER: ${{ secrets.REDEEM_USER }}
+          REDEEM_PASS: ${{ secrets.REDEEM_PASS }}
+          PROXY_URL: ${{ secrets.PROXY_URL }}
+          BROWSER_ENGINE: flaresolverr
+          REDEEM_BASE: https://ly.77625.xyz
+          FLARE_WAIT: "120"
+        run: python probe_cloud.py
