@@ -658,7 +658,8 @@ class _BrowserClient:
                 self._ctx.add_cookies(add)
 
     def _absorb_set_cookie(self, resp):
-        """FlareSolverr 模式：从响应头收集 Set-Cookie，供后续请求带上（登录态关键）。"""
+        """FlareSolverr 模式：从响应头收集 Set-Cookie，供后续请求带上（登录态关键）。
+        手写解析，避免 SimpleCookie 对 JWT/base64 字符的兼容性问题。"""
         headers = resp.headers if hasattr(resp, "headers") else None
         if not headers:
             return
@@ -671,24 +672,38 @@ class _BrowserClient:
                 raw = [v]
         for line in raw:
             try:
-                parsed = http.cookies.SimpleCookie()
-                parsed.load(line.split(";", 1)[0] + ";")
-                for k, m in parsed.items():
-                    if m.value == "":
-                        self._fs_jar.pop(k, None)
-                    else:
-                        self._fs_jar[k] = m.value
+                first = line.split(";", 1)[0]
+                if "=" not in first:
+                    continue
+                k, v = first.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+                    v = v[1:-1]
+                if not k:
+                    continue
+                if v == "" or "max-age=0" in line.lower():
+                    self._fs_jar.pop(k, None)
+                else:
+                    self._fs_jar[k] = v
             except Exception:
                 pass
 
+    def _fs_cookie_header(self):
+        """合并 FlareSolverr 给的 cf cookie、导出 Cookie、以及登录后收到的会话 cookie。
+        同名 cookie 以会话 jar 为准（避免旧 session 排在前面被服务端先读到）。"""
+        jar = {}
+        for chunk in (self._fs_cookie_str, self._fs_session_cookies):
+            for part in (chunk or "").split(";"):
+                part = part.strip()
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    jar[k.strip()] = v.strip()
+        jar.update(self._fs_jar)
+        return "; ".join("%s=%s" % (k, v) for k, v in jar.items() if k)
+
     def _raw_fetch(self, method, path, obj=None):
         if self._fs_ua is not None:
-            parts = [self._fs_cookie_str]
-            if self._fs_jar:
-                parts.append("; ".join("%s=%s" % (k, v) for k, v in self._fs_jar.items()))
-            if self._fs_session_cookies:
-                parts.append(self._fs_session_cookies)
-            ck = "; ".join(p for p in parts if p)
+            ck = self._fs_cookie_header()
             hdrs = {"User-Agent": self._fs_ua, "Accept": "application/json, text/plain, */*"}
             if ck:
                 hdrs["Cookie"] = ck
@@ -730,8 +745,16 @@ class _BrowserClient:
             try:
                 st, body = self._raw_fetch(method, path, obj)
                 last = (st, body)
-                if st in (429, 503) and i < RETRIES - 1:
+                if st in (429, 500, 502, 503, 504) and i < RETRIES - 1:
                     time.sleep(min(2 ** i, 30))
+                    continue
+                if st == 403 and self._fs_ua is not None and i < RETRIES - 1:
+                    # cf_clearance 绑定出口 IP，代理换节点后会失效：重新过盾再试
+                    try:
+                        self._start_flaresolverr(90)
+                    except Exception:
+                        pass
+                    time.sleep(2 ** i)
                     continue
                 return st, body
             except Exception as e:
@@ -780,7 +803,9 @@ def do_checkin(op, cookie=None):
     """签到窗口内调用；返回状态字典，任何异常都吞掉不影响兑换。"""
     try:
         st, me_body = get(op, "/api/auth/me", cookie=cookie)
-        if st != 200 or "未登录" in me_body:
+        if st != 200:
+            return {"attempted": False, "reason": "me_http_%d" % st, "body": me_body[:80]}
+        if "未登录" in me_body:
             return {"attempted": False, "reason": "not_logged_in"}
         me = json.loads(me_body)
         if me.get("checkin_enabled", True) is False:
@@ -809,21 +834,38 @@ def run_account(acct, targets, win, browser_client=None):
         else:
             op = opener()
 
+        def _login():
+            st_l, body_l = post(op, "/api/auth/login",
+                                {"username": acct["user"], "password": acct["pass"], "remember": True},
+                                cookie=ck)
+            out["login_http"] = st_l
+            if st_l != 200:
+                out["login_body"] = body_l[:120]
+            return st_l
+
         if ck:
             out["auth"] = "cookie"
         else:
-            post(op, "/api/auth/login",
-                 {"username": acct["user"], "password": acct["pass"], "remember": True},
-                 cookie=ck)
             out["auth"] = "password"
+            _login()
         st, me = get(op, "/api/auth/me", cookie=ck)
+        if (st != 200 or "未登录" in me) and not ck:
+            # 登录后首次 /me 偶发失败（会话 cookie 未生效/瞬时 5xx）：重登一次再验
+            time.sleep(1.5)
+            _login()
+            st, me = get(op, "/api/auth/me", cookie=ck)
         if st != 200 or "未登录" in me:
-            out["error"] = "login failed" if not ck else "cookie invalid or expired"
+            out["error"] = ("login failed" if not ck else "cookie invalid or expired") + " (me_http_%d)" % st
             return out
         out["login"] = True
 
         if win:
             out["checkin"] = do_checkin(op, ck)
+            if out["checkin"].get("reason") == "not_logged_in" and not ck:
+                # 登录态在签到前丢了：重登一次再签
+                time.sleep(1.5)
+                _login()
+                out["checkin"] = do_checkin(op, ck)
 
         for aid, age, codes in targets:
             for c in codes:
