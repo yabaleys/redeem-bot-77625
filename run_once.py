@@ -52,11 +52,20 @@ def parse_cn(s):
 
 def extract_codes(content):
     out = []
-    for m in CODE_RE.findall(content or ""):
-        if m.isdigit():
-            continue
-        if m not in out:
-            out.append(m)
+    text = content or ""
+    # 1. 原文直接匹配 12 位字母数字码
+    # 2. 逐行去掉中文干扰词（如"把我去掉"、"把握去掉"）后再匹配，应对混淆码
+    candidates = [text]
+    for line in text.splitlines():
+        stripped = re.sub(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+", "", line)
+        if stripped != line:
+            candidates.append(stripped)
+    for chunk in candidates:
+        for m in CODE_RE.findall(chunk):
+            if m.isdigit():
+                continue
+            if m not in out:
+                out.append(m)
     return out
 
 
@@ -868,6 +877,7 @@ def main():
                         except Exception:
                             pass
 
+        win = in_checkin_window(now)
         if st != 200:
             skip_tag = "announcements_unavailable"
             if is_cf_challenge(st, body) and not PROXY_URL and os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
@@ -875,8 +885,18 @@ def main():
             dbg = dict(attempt_diag)
             if browser_client is not None:
                 dbg = browser_client.diag
-            print(json.dumps({"now": now, "skipped": skip_tag,
-                              "status": st, "detail": body[:160], "diag": dbg}, ensure_ascii=False))
+            if win and browser_client is not None:
+                # 公告接口抖动时，签到窗口内仍继续登录并尝试签到
+                accounts = load_accounts()
+                for i, acct in enumerate(accounts):
+                    if i:
+                        time.sleep(ACCOUNT_GAP)
+                    ares = run_account(acct, [], win, browser_client=browser_client)
+                    result["accounts"].append(ares)
+                    if result["checkin"] is None and ares["checkin"] is not None:
+                        result["checkin"] = ares["checkin"]
+            result.update({"skipped": skip_tag, "status": st, "detail": body[:160], "diag": dbg})
+            print(json.dumps(result, ensure_ascii=False))
             return
 
         anns = (json.loads(body).get("announcements") or [])
