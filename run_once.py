@@ -35,7 +35,7 @@ UA = {"User-Agent": "redeem-gh/1.0", "Content-Type": "application/json"}
 CHECKIN_HOURS = os.environ.get("CHECKIN_UTC_HOURS", "16,4,12")
 CHECKIN_MIN = int(os.environ.get("CHECKIN_WINDOW_MIN", "10"))
 
-CODE_RE = re.compile(r"\b[A-Z0-9]{12}\b")
+CODE_RE = re.compile(r"(?<![A-Z0-9])[A-Z0-9]{12}(?![A-Z0-9])")
 HP_KEYS = ("蜜罐", "封禁", "3min", "3分钟", "3 min", "机器人", "反机器人")
 ACCOUNT_GAP = float(os.environ.get("REDEEM_ACCOUNT_GAP", "1"))
 RETRIES = int(os.environ.get("REDEEM_RETRIES", "3"))
