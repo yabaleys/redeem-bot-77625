@@ -1,0 +1,41 @@
+name: temp-probe-ann
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cache mihomo core
+        uses: actions/cache@v4
+        with:
+          path: /tmp/mihomo-bin
+          key: mihomo-v1.19.34-linux-amd64-v1
+      - name: Start mihomo proxy
+        env:
+          PROXY_NODE: ${{ secrets.PROXY_NODE }}
+          MIHOMO_BIN: /tmp/mihomo-bin/mihomo
+        run: |
+          mkdir -p /tmp/mihomo-bin /tmp/mihomo-work
+          if [ ! -x /tmp/mihomo-bin/mihomo ]; then
+            curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1-v1.19.34.gz" -o /tmp/mihomo.gz
+            gzip -d -c /tmp/mihomo.gz > /tmp/mihomo-bin/mihomo
+            chmod +x /tmp/mihomo-bin/mihomo
+          fi
+          python start_mihomo.py /tmp/mihomo-work/cfg.json
+      - name: Start FlareSolverr
+        run: |
+          docker run -d --name flaresolverr --network host -e LOG_LEVEL=info ghcr.io/flaresolverr/flaresolverr:latest
+          for i in $(seq 1 30); do
+            if curl -s http://127.0.0.1:8191/health | grep -q ok; then break; fi
+            sleep 1
+          done
+      - name: Run probe
+        env:
+          PROXY_URL: http://127.0.0.1:7890
+          BROWSER_ENGINE: flaresolverr
+          REDEEM_BASE: https://ly.77625.xyz
+        run: python probe_ann.py
