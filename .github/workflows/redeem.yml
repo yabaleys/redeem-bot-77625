@@ -111,7 +111,7 @@ jobs:
           # 默认北京时间 00:01 / 12:00 / 20:00
           # = UTC 16 / 4 / 12 点的头 15 分钟
           CHECKIN_UTC_HOURS: ${{ inputs.checkin_hours || '16,4,12' }}
-          CHECKIN_WINDOW_MIN: ${{ inputs.checkin_min || '15' }}
+          CHECKIN_WINDOW_MIN: ${{ inputs.checkin_min || '25' }}
         run: |
           if [ "${{ steps.cfg.outputs.has_proxy }}" = "true" ]; then
             xvfb-run -a --server-args="-screen 0 1280x800x24" python run_once.py

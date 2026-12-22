@@ -521,15 +521,25 @@ class _BrowserClient:
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         res = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 with opener.open(req, timeout=wait_sec + 15) as r:
                     res = json.loads(r.read().decode("utf-8", "replace"))
                 break
-            except Exception as e:
-                if attempt == 1:
+            except urllib.error.HTTPError as e:
+                err_body = ""
+                try:
+                    err_body = e.read().decode("utf-8", "replace")[:120]
+                except Exception:
+                    pass
+                self.diag["fs_http_err"] = "%s: %s" % (e.code, err_body)
+                if attempt == 2:
                     raise
-                time.sleep(3)
+                time.sleep(5)
+            except Exception as e:
+                if attempt == 2:
+                    raise
+                time.sleep(5)
         sol = res.get("solution") or {}
         self.diag["fs_status"] = res.get("status")
         self.diag["sol_status"] = sol.get("status")
