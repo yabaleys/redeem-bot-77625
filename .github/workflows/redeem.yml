@@ -100,8 +100,10 @@ jobs:
         env:
           REDEEM_USER: ${{ secrets.REDEEM_USER }}
           REDEEM_PASS: ${{ secrets.REDEEM_PASS }}
+          REDEEM_AUTH: ${{ secrets.REDEEM_AUTH || vars.REDEEM_AUTH || '' }}
           REDEEM_USER2: ${{ secrets.REDEEM_USER2 }}
           REDEEM_PASS2: ${{ secrets.REDEEM_PASS2 }}
+          REDEEM_AUTH2: ${{ secrets.REDEEM_AUTH2 || vars.REDEEM_AUTH2 || '' }}
           REDEEM_COOKIE2: ${{ secrets.REDEEM_COOKIE2 }}
           PROXY_URL: ${{ secrets.PROXY_URL || (steps.cfg.outputs.use_mihomo == 'true' && 'http://127.0.0.1:7890' || '') }}
           BROWSER_ENGINE: flaresolverr

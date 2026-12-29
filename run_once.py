@@ -3,7 +3,7 @@
 """77625 公告兑换码自动兑换 + 每日签到 - 单次运行版（GitHub Actions / 本地均可用）。
 每次触发跑一遍：拉公告 -> 只对发布时间在 [延迟, 延迟+窗口] 内的非蜜罐公告兑换。
 支持多账号：REDEEM_USER/REDEEM_PASS 为 1 号，REDEEM_USER2/REDEEM_PASS2、REDEEM_USER3/... 依次。
-0z OAuth 账号没有站点密码：用 REDEEM_COOKIE2（从浏览器导出的 Cookie 请求头）代替密码。
+0z OAuth 账号支持直连 auth.0z.hk 自动完成 OAuth 登录（REDEEM_AUTH2=0z 或自动回退），也兼容 REDEEM_COOKIE2。
 支持代理与 Cloudflare Managed Challenge 绕过：
 - 设置 PROXY_URL（http://user:pass@host:port 或 socks5://user:pass@host:port）后所有请求走该代理。
 - 遇到 CF 403 人机验证时，若处于本地环境或已配置 PROXY_URL（或 FORCE_BROWSER=1），
@@ -19,6 +19,9 @@ for _s in (sys.stdout, sys.stderr):
         pass
 
 BASE = os.environ.get("REDEEM_BASE", "https://ly.77625.xyz").rstrip("/")
+OZ_BASE = os.environ.get("REDEEM_0Z_BASE", "https://auth.0z.hk").rstrip("/")
+OZ_APP = os.environ.get("REDEEM_0Z_APP", "77625")
+OZ_ORG = os.environ.get("REDEEM_0Z_ORG", "bbs")
 DELAY = int(os.environ.get("REDEEM_DELAY", "190"))    # >=185s，避开 3min 蜜罐封禁
 WINDOW = int(os.environ.get("REDEEM_WINDOW", "900"))  # 覆盖 cron 间隔，确保每条公告命中一次
 USER = os.environ.get("REDEEM_USER", "")
@@ -87,17 +90,26 @@ def in_checkin_window(now):
 def load_accounts():
     """按编号收集账号；遇到第一个既无用户名又无 cookie 的编号即停止。"""
     accounts = []
-    if USER and (PASS or os.environ.get("REDEEM_COOKIE", "").strip()):
+    ck1 = os.environ.get("REDEEM_COOKIE", "").strip()
+    auth1 = (os.environ.get("REDEEM_AUTH", "").strip().lower() or "auto")
+    if USER and (PASS or ck1):
         accounts.append({"label": "acct1", "user": USER, "pass": PASS,
-                         "cookie": os.environ.get("REDEEM_COOKIE", "").strip()})
+                         "cookie": ck1, "auth": auth1})
     n = 2
     while True:
         u = os.environ.get("REDEEM_USER%d" % n, "").strip()
         p = os.environ.get("REDEEM_PASS%d" % n, "").strip()
         ck = os.environ.get("REDEEM_COOKIE%d" % n, "").strip()
+        auth = (os.environ.get("REDEEM_AUTH%d" % n, "").strip().lower() or "auto")
+        zu = os.environ.get("REDEEM_0Z_USER%d" % n, "").strip()
+        zp = os.environ.get("REDEEM_0Z_PASS%d" % n, "").strip()
+        if zu and zp and not p:
+            u = u or zu
+            p = zp
+            auth = "0z"
         if not u or (not p and not ck):
             break
-        accounts.append({"label": "acct%d" % n, "user": u, "pass": p, "cookie": ck})
+        accounts.append({"label": "acct%d" % n, "user": u, "pass": p, "cookie": ck, "auth": auth})
         n += 1
     return accounts
 
@@ -131,7 +143,227 @@ def opener():
     if px and px["scheme"] in ("http", "https"):
         # urllib ProxyHandler 支持 http://user:pass@host:port
         handlers.append(urllib.request.ProxyHandler({"http": PROXY_URL, "https": PROXY_URL}))
-    return urllib.request.build_opener(*handlers)
+    op = urllib.request.build_opener(*handlers)
+    op._cj = cj
+    return op
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _cookie_str_to_dict(cookie_str):
+    jar = {}
+    for part in (cookie_str or "").split(";"):
+        part = part.strip()
+        if "=" in part:
+            k, v = part.split("=", 1)
+            k = k.strip()
+            if k:
+                jar[k] = v.strip()
+    return jar
+
+
+def _dict_to_cookie_str(jar):
+    return "; ".join("%s=%s" % (k, v) for k, v in jar.items() if k)
+
+
+def _absorb_set_cookies_from_headers(headers, jar):
+    """解析响应头 Set-Cookie 写入 jar；空值或 max-age=0 时弹出。"""
+    if not headers:
+        return
+    raw = []
+    try:
+        raw = headers.get_all("Set-Cookie") or []
+    except Exception:
+        v = headers.get("Set-Cookie")
+        if v:
+            raw = [v]
+    for line in raw:
+        try:
+            first = line.split(";", 1)[0]
+            if "=" not in first:
+                continue
+            k, v = first.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+                v = v[1:-1]
+            if not k:
+                continue
+            if v == "" or "max-age=0" in line.lower():
+                jar.pop(k, None)
+            else:
+                jar[k] = v
+        except Exception:
+            pass
+
+
+def _parse_0z_authorize_url(loc):
+    """解析 Casdoor /login/oauth/authorize 跳转 URL，返回 (login_qs, redirect_uri, state)。"""
+    parsed = urllib.parse.urlparse(loc)
+    qs = urllib.parse.parse_qs(parsed.query)
+    q1 = lambda k, d="": (qs.get(k) or [d])[0]
+    client_id = q1("clientId") or q1("client_id")
+    resp_type = q1("responseType") or q1("response_type", "code")
+    redir_uri = q1("redirectUri") or q1("redirect_uri")
+    scope = q1("scope", "openid profile email")
+    state = q1("state")
+    params = {
+        "clientId": client_id,
+        "responseType": resp_type,
+        "redirectUri": redir_uri,
+        "type": "code",
+        "scope": scope,
+        "state": state,
+    }
+    for k in ("nonce", "code_challenge_method", "code_challenge"):
+        v = q1(k)
+        if v:
+            params[k] = v
+    return urllib.parse.urlencode(params), redir_uri, state
+
+
+def _oz_http_call(url, method="GET", data_obj=None, headers=None, use_proxy=True, no_redirect=False, timeout=20):
+    handlers = []
+    if no_redirect:
+        handlers.append(_NoRedirect())
+    px = parse_proxy(PROXY_URL) if use_proxy else None
+    if px and px["scheme"] in ("http", "https"):
+        handlers.append(urllib.request.ProxyHandler({"http": PROXY_URL, "https": PROXY_URL}))
+    else:
+        handlers.append(urllib.request.ProxyHandler({}))
+    op = urllib.request.build_opener(*handlers)
+    body_bytes = None
+    hdrs = dict(headers or {})
+    if data_obj is not None:
+        body_bytes = json.dumps(data_obj, ensure_ascii=False).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=body_bytes, headers=hdrs, method=method)
+    try:
+        with op.open(req, timeout=timeout) as r:
+            return r.status, r.headers, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read().decode("utf-8", "replace")
+
+
+def _casdoor_login_code(login_qs, loc_ref, user, password, ua_str):
+    """向 auth.0z.hk 提交账号密码拿 OAuth authorization code。返回 (http_status, code, detail)。"""
+    app_name, org_name = OZ_APP, OZ_ORG
+    hdrs_get = {"User-Agent": ua_str, "Accept": "application/json, text/plain, */*", "Referer": loc_ref}
+    for use_px in ([True, False] if PROXY_URL else [False]):
+        try:
+            st_app, _, body_app = _oz_http_call(
+                OZ_BASE + "/api/get-app-login?" + login_qs,
+                method="GET", headers=hdrs_get, use_proxy=use_px, timeout=15,
+            )
+            if st_app == 200:
+                d_app = json.loads(body_app).get("data") or {}
+                if isinstance(d_app, dict):
+                    app_name = d_app.get("name") or app_name
+                    org_name = d_app.get("organization") or org_name
+            break
+        except Exception:
+            continue
+
+    payload = {
+        "application": app_name,
+        "organization": org_name,
+        "username": user,
+        "password": password,
+        "autoSignin": True,
+        "type": "code",
+        "signinMethod": "Password",
+    }
+    hdrs_post = {
+        "User-Agent": ua_str,
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "Origin": OZ_BASE,
+        "Referer": loc_ref,
+    }
+    last = (0, "", "0z_login_unreachable")
+    for use_px in ([True, False] if PROXY_URL else [False]):
+        for attempt in range(RETRIES):
+            try:
+                st, _, body = _oz_http_call(
+                    OZ_BASE + "/api/login?" + login_qs,
+                    method="POST", data_obj=payload, headers=hdrs_post, use_proxy=use_px, timeout=20,
+                )
+                if st in (429, 502, 503, 504) and attempt < RETRIES - 1:
+                    time.sleep(min(2 ** attempt, 10))
+                    continue
+                try:
+                    d = json.loads(body) if body else {}
+                except Exception:
+                    d = {}
+                if st == 200 and isinstance(d, dict) and d.get("status") == "ok" and d.get("data"):
+                    return 200, str(d["data"]), ""
+                msg = (d.get("msg") if isinstance(d, dict) else "") or body[:120]
+                return st or 401, "", ("0z_login: " + str(msg))[:140]
+            except Exception as e:
+                last = (0, "", ("0z_login_err: " + str(e))[:140])
+                if attempt < RETRIES - 1:
+                    time.sleep(2 ** attempt)
+                    continue
+        if last[0] == 0:
+            continue
+        break
+    return last
+
+
+def _login_0z_urllib(op, user, password):
+    """直连 urllib opener 模式的 0z OAuth 登录（向 op._cj 写入会话 Cookie）。"""
+    cj = getattr(op, "_cj", None)
+    if cj is None:
+        for h in getattr(op, "handlers", []):
+            if isinstance(h, urllib.request.HTTPCookieProcessor):
+                cj = h.cookiejar
+                break
+    handlers = [_NoRedirect()]
+    if cj is not None:
+        handlers.insert(0, urllib.request.HTTPCookieProcessor(cj))
+    px = parse_proxy(PROXY_URL)
+    if px and px["scheme"] in ("http", "https"):
+        handlers.append(urllib.request.ProxyHandler({"http": PROXY_URL, "https": PROXY_URL}))
+    nr_op = urllib.request.build_opener(*handlers)
+
+    req1 = urllib.request.Request(
+        BASE + "/api/auth/0z/start",
+        headers={"User-Agent": UA["User-Agent"], "Accept": "text/html,application/json,*/*", "Referer": BASE + "/"},
+        method="GET",
+    )
+    try:
+        with nr_op.open(req1, timeout=20) as r:
+            st1, hdrs1, body1 = r.status, r.headers, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        st1, hdrs1, body1 = e.code, e.headers, e.read().decode("utf-8", "replace")
+    if st1 not in (301, 302, 303, 307, 308):
+        return st1, ("0z_start_http_%d: %s" % (st1, body1[:100]))
+    loc1 = urllib.parse.urljoin(BASE, hdrs1.get("Location", ""))
+    login_qs, redir_uri, state = _parse_0z_authorize_url(loc1)
+    if not redir_uri or not state:
+        return 400, "0z_start_bad_redirect: " + loc1[:100]
+
+    st2, code, detail2 = _casdoor_login_code(login_qs, loc1, user, password, UA["User-Agent"])
+    if not code:
+        return st2, detail2
+
+    sep = "&" if "?" in redir_uri else "?"
+    cb_url = redir_uri + sep + urllib.parse.urlencode({"code": code, "state": state})
+    req3 = urllib.request.Request(
+        cb_url,
+        headers={"User-Agent": UA["User-Agent"], "Accept": "text/html,application/json,*/*", "Referer": OZ_BASE + "/"},
+        method="GET",
+    )
+    try:
+        with nr_op.open(req3, timeout=20) as r:
+            st3, hdrs3, body3 = r.status, r.headers, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        st3, hdrs3, body3 = e.code, e.headers, e.read().decode("utf-8", "replace")
+    if st3 not in (200, 301, 302, 303, 307, 308):
+        return st3, ("0z_cb_http_%d: %s" % (st3, body3[:100]))
+    return 200, "ok"
 
 
 def _request(op, req, timeout=20):
@@ -668,48 +900,202 @@ class _BrowserClient:
                 self._ctx.add_cookies(add)
 
     def _absorb_set_cookie(self, resp):
-        """FlareSolverr 模式：从响应头收集 Set-Cookie，供后续请求带上（登录态关键）。
-        手写解析，避免 SimpleCookie 对 JWT/base64 字符的兼容性问题。"""
+        """FlareSolverr 模式：从响应头收集 Set-Cookie，供后续请求带上（登录态关键）。"""
         headers = resp.headers if hasattr(resp, "headers") else None
-        if not headers:
-            return
-        raw = []
-        try:
-            raw = headers.get_all("Set-Cookie") or []
-        except Exception:
-            v = headers.get("Set-Cookie")
-            if v:
-                raw = [v]
-        for line in raw:
-            try:
-                first = line.split(";", 1)[0]
-                if "=" not in first:
-                    continue
-                k, v = first.split("=", 1)
-                k, v = k.strip(), v.strip()
-                if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
-                    v = v[1:-1]
-                if not k:
-                    continue
-                if v == "" or "max-age=0" in line.lower():
-                    self._fs_jar.pop(k, None)
-                else:
-                    self._fs_jar[k] = v
-            except Exception:
-                pass
+        _absorb_set_cookies_from_headers(headers, self._fs_jar)
 
     def _fs_cookie_header(self):
         """合并 FlareSolverr 给的 cf cookie、导出 Cookie、以及登录后收到的会话 cookie。
         同名 cookie 以会话 jar 为准（避免旧 session 排在前面被服务端先读到）。"""
         jar = {}
-        for chunk in (self._fs_cookie_str, self._fs_session_cookies):
-            for part in (chunk or "").split(";"):
-                part = part.strip()
-                if "=" in part:
-                    k, v = part.split("=", 1)
-                    jar[k.strip()] = v.strip()
+        jar.update(_cookie_str_to_dict(self._fs_cookie_str))
+        jar.update(_cookie_str_to_dict(self._fs_session_cookies))
         jar.update(self._fs_jar)
-        return "; ".join("%s=%s" % (k, v) for k, v in jar.items() if k)
+        return _dict_to_cookie_str(jar)
+
+    def _login_0z_fs(self, user, password):
+        """FlareSolverr 模式下的 0z OAuth 登录：沿用 cf_clearance 与 UA 完成 start -> auth.0z.hk -> callback。"""
+        for cf_try in range(2):
+            site_jar = _cookie_str_to_dict(self._fs_cookie_str)
+            ua_str = self._fs_ua or UA["User-Agent"]
+            st1, hdrs1, body1 = 0, None, ""
+            for attempt in range(RETRIES):
+                try:
+                    st1, hdrs1, body1 = _oz_http_call(
+                        BASE + "/api/auth/0z/start",
+                        method="GET",
+                        headers={
+                            "User-Agent": ua_str,
+                            "Accept": "text/html,application/xhtml+xml,application/json,*/*",
+                            "Referer": BASE + "/",
+                            "Cookie": _dict_to_cookie_str(site_jar),
+                        },
+                        use_proxy=bool(PROXY_URL),
+                        no_redirect=True,
+                        timeout=25,
+                    )
+                    if st1 in (429, 500, 502, 503, 504) and attempt < RETRIES - 1:
+                        time.sleep(min(2 ** attempt, 15))
+                        continue
+                    break
+                except Exception as e:
+                    body1 = str(e)[:120]
+                    if attempt < RETRIES - 1:
+                        time.sleep(2 ** attempt)
+                        continue
+                    return 0, ("0z_start_err: " + body1)[:140]
+
+            if st1 == 403 and cf_try == 0:
+                try:
+                    self._start_flaresolverr(90)
+                except Exception:
+                    pass
+                continue
+            if st1 not in (301, 302, 303, 307, 308):
+                return st1, ("0z_start_http_%d: %s" % (st1, (body1 or "")[:100]))
+            _absorb_set_cookies_from_headers(hdrs1, site_jar)
+            loc1 = urllib.parse.urljoin(BASE, (hdrs1.get("Location") if hdrs1 else "") or "")
+            login_qs, redir_uri, state = _parse_0z_authorize_url(loc1)
+            if not redir_uri or not state:
+                return 400, "0z_start_bad_redirect: " + loc1[:100]
+
+            st2, code, detail2 = _casdoor_login_code(login_qs, loc1, user, password, ua_str)
+            if not code:
+                return st2, detail2
+
+            sep = "&" if "?" in redir_uri else "?"
+            cb_url = redir_uri + sep + urllib.parse.urlencode({"code": code, "state": state})
+            st3, hdrs3, body3 = 0, None, ""
+            for attempt in range(RETRIES):
+                try:
+                    st3, hdrs3, body3 = _oz_http_call(
+                        cb_url,
+                        method="GET",
+                        headers={
+                            "User-Agent": ua_str,
+                            "Accept": "text/html,application/xhtml+xml,application/json,*/*",
+                            "Referer": OZ_BASE + "/",
+                            "Cookie": _dict_to_cookie_str(site_jar),
+                        },
+                        use_proxy=bool(PROXY_URL),
+                        no_redirect=True,
+                        timeout=25,
+                    )
+                    if st3 in (429, 500, 502, 503, 504) and attempt < RETRIES - 1:
+                        time.sleep(min(2 ** attempt, 15))
+                        continue
+                    break
+                except Exception as e:
+                    body3 = str(e)[:120]
+                    if attempt < RETRIES - 1:
+                        time.sleep(2 ** attempt)
+                        continue
+                    return 0, ("0z_cb_err: " + body3)[:140]
+
+            if st3 not in (200, 301, 302, 303, 307, 308):
+                return st3, ("0z_cb_http_%d: %s" % (st3, (body3 or "")[:100]))
+            _absorb_set_cookies_from_headers(hdrs3, site_jar)
+            site_jar.pop("77625_0z_state", None)
+            base_cf = _cookie_str_to_dict(self._fs_cookie_str)
+            added = {k: v for k, v in site_jar.items() if k not in base_cf or base_cf[k] != v}
+            if not added:
+                return 401, "0z_cb_no_session_cookie"
+            self._fs_jar.update(added)
+            return 200, "ok"
+        return 403, "0z_cf_retry_exhausted"
+
+    def _login_0z_page(self, user, password):
+        """Playwright / Patchright / Camoufox 浏览器页面模式下的 0z OAuth 登录。"""
+        try:
+            self._page.goto(BASE + "/api/auth/0z/start", wait_until="domcontentloaded", timeout=30000)
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                cur = self._page.url or ""
+                if cur.startswith(OZ_BASE):
+                    break
+                self._page.wait_for_timeout(500)
+            loc1 = self._page.url or ""
+            if not loc1.startswith(OZ_BASE):
+                return 0, ("0z_start_unexpected_url: " + loc1[:120])
+            login_qs, redir_uri, state = _parse_0z_authorize_url(loc1)
+            if not redir_uri or not state:
+                return 400, "0z_start_bad_redirect: " + loc1[:100]
+            res = self._page.evaluate(
+                """async ([loginQs, user, password, defApp, defOrg]) => {
+                    let appName = defApp, orgName = defOrg;
+                    try {
+                        const r0 = await fetch('/api/get-app-login?' + loginQs, {credentials: 'include'});
+                        if (r0.ok) {
+                            const d0 = await r0.json();
+                            if (d0 && d0.data) {
+                                appName = d0.data.name || appName;
+                                orgName = d0.data.organization || orgName;
+                            }
+                        }
+                    } catch (_) {}
+                    const r = await fetch('/api/login?' + loginQs, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({
+                            application: appName,
+                            organization: orgName,
+                            username: user,
+                            password: password,
+                            autoSignin: true,
+                            type: 'code',
+                            signinMethod: 'Password',
+                        }),
+                    });
+                    return {status: r.status, text: await r.text()};
+                }""",
+                [login_qs, user, password, OZ_APP, OZ_ORG],
+            )
+            st2 = int(res["status"])
+            txt2 = res["text"] or ""
+            try:
+                d2 = json.loads(txt2) if txt2 else {}
+            except Exception:
+                d2 = {}
+            if st2 != 200 or d2.get("status") != "ok" or not d2.get("data"):
+                msg = (d2.get("msg") if isinstance(d2, dict) else "") or txt2[:120]
+                return st2 or 401, ("0z_login: " + str(msg))[:140]
+            sep = "&" if "?" in redir_uri else "?"
+            cb_url = redir_uri + sep + urllib.parse.urlencode({"code": str(d2["data"]), "state": state})
+            self._page.goto(cb_url, wait_until="domcontentloaded", timeout=30000)
+            wait_end = time.time() + 15
+            while time.time() < wait_end:
+                try:
+                    t = (self._page.title() or "").lower()
+                except Exception:
+                    t = ""
+                if (self._page.url or "").startswith(BASE) and not (
+                    not t or "just a moment" in t or "请稍候" in t or "attention required" in t
+                ):
+                    break
+                self._page.wait_for_timeout(800)
+            try:
+                self._cf_cookies = [c for c in self._ctx.cookies() if c.get("name", "").startswith("cf_")]
+            except Exception:
+                pass
+            return 200, "ok"
+        except Exception as e:
+            return 0, ("0z_page_err: " + str(e))[:140]
+        finally:
+            try:
+                if not (self._page.url or "").startswith(BASE):
+                    self._page.goto(BASE + "/", wait_until="domcontentloaded", timeout=20000)
+            except Exception:
+                pass
+
+    def login_0z(self, user, password):
+        if self._fs_ua is not None:
+            return self._login_0z_fs(user, password)
+        if self._page is not None:
+            return self._login_0z_page(user, password)
+        if self._nd_browser is not None:
+            return 0, "0z_nodriver_unsupported"
+        return 0, "0z_no_browser_ctx"
 
     def _raw_fetch(self, method, path, obj=None):
         if self._fs_ua is not None:
@@ -838,31 +1224,75 @@ def run_account(acct, targets, win, browser_client=None):
     out = {"label": label, "login": False, "checkin": None, "redeemed": []}
     try:
         ck = acct.get("cookie", "")
+        auth_pref = (acct.get("auth") or "auto").lower()
+        if auth_pref not in ("auto", "password", "0z"):
+            auth_pref = "auto"
         if browser_client is not None:
             op = browser_client
             browser_client.reset_session(ck)
         else:
             op = opener()
 
-        def _login():
+        def _login_pw():
             st_l, body_l = post(op, "/api/auth/login",
                                 {"username": acct["user"], "password": acct["pass"], "remember": True},
                                 cookie=ck)
             out["login_http"] = st_l
             if st_l != 200:
                 out["login_body"] = body_l[:120]
-            return st_l
+            return st_l, body_l
 
+        def _login_0z():
+            if browser_client is not None:
+                st_l, body_l = browser_client.login_0z(acct["user"], acct["pass"])
+            else:
+                st_l, body_l = _login_0z_urllib(op, acct["user"], acct["pass"])
+            out["login_http"] = st_l
+            if st_l != 200:
+                out["login_body"] = body_l[:120]
+            else:
+                out.pop("login_body", None)
+            return st_l, body_l
+
+        resolved_auth = "cookie" if ck else ("0z" if auth_pref == "0z" else "password")
         if ck:
             out["auth"] = "cookie"
+            st, me = get(op, "/api/auth/me", cookie=ck)
+            if (st != 200 or "未登录" in me) and acct.get("pass"):
+                # Cookie 失效但同时配了密码时自动重登续期
+                ck = ""
+                if browser_client is not None:
+                    browser_client.reset_session("")
         else:
-            out["auth"] = "password"
-            _login()
-        st, me = get(op, "/api/auth/me", cookie=ck)
+            st = 0
+            me = ""
+
+        if not ck:
+            if auth_pref == "0z":
+                resolved_auth = "0z"
+                out["auth"] = "0z"
+                _login_0z()
+            elif auth_pref == "password":
+                resolved_auth = "password"
+                out["auth"] = "password"
+                _login_pw()
+            else:
+                resolved_auth = "password"
+                out["auth"] = "password"
+                st_l, body_l = _login_pw()
+                if st_l in (400, 401, 403) and not is_cf_challenge(st_l, body_l):
+                    resolved_auth = "0z"
+                    out["auth"] = "0z_auto"
+                    _login_0z()
+            st, me = get(op, "/api/auth/me", cookie=ck)
+
+        def _relogin():
+            return _login_0z() if resolved_auth == "0z" else _login_pw()
+
         if (st != 200 or "未登录" in me) and not ck:
             # 登录后首次 /me 偶发失败（会话 cookie 未生效/瞬时 5xx）：重登一次再验
             time.sleep(1.5)
-            _login()
+            _relogin()
             st, me = get(op, "/api/auth/me", cookie=ck)
         if st != 200 or "未登录" in me:
             out["error"] = ("login failed" if not ck else "cookie invalid or expired") + " (me_http_%d)" % st
@@ -874,7 +1304,7 @@ def run_account(acct, targets, win, browser_client=None):
             if out["checkin"].get("reason") == "not_logged_in" and not ck:
                 # 登录态在签到前丢了：重登一次再签
                 time.sleep(1.5)
-                _login()
+                _relogin()
                 out["checkin"] = do_checkin(op, ck)
 
         for aid, age, codes in targets:
@@ -973,6 +1403,25 @@ def main():
         accounts = load_accounts()
         if not accounts:
             raise RuntimeError("no accounts configured (REDEEM_USER / REDEEM_PASS)")
+
+        if browser_client is None and any((a.get("auth") or "").lower() == "0z" for a in accounts):
+            # 0z OAuth 的 /api/auth/0z/start 会吃 CF 挑战：先过盾（FlareSolverr / 浏览器），再走 0z 登录
+            bc0z = None
+            try:
+                bc0z = _BrowserClient()
+                ok0z = bc0z.start()
+                attempt_diag["bc_0z_start"] = ok0z
+                if ok0z:
+                    browser_client = bc0z
+                    bc0z = None
+            except Exception as e:
+                attempt_diag["bc_0z_err"] = str(e)[:120]
+            finally:
+                if bc0z is not None:
+                    try:
+                        bc0z.close()
+                    except Exception:
+                        pass
 
         for i, acct in enumerate(accounts):
             if i:

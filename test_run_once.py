@@ -6,6 +6,7 @@ import sys, os, json, time, io, contextlib, threading
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import urllib.parse
 
 TZ8 = 8 * 3600
 def cn_str(age_sec):
@@ -39,6 +40,9 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
     def who(self):
         c = self.headers.get("Cookie", "")
+        if "0z_session_ok" in c:
+            STATE["accts"]["testuser2"]["login"] = 1
+            return "testuser2"
         if "testuser2" in c:
             STATE["accts"]["testuser2"]["login"] = 1
             return "testuser2"
@@ -53,6 +57,34 @@ class H(BaseHTTPRequestHandler):
                 self._send(429, {"detail": "too many"}, {"Retry-After": "1"})
                 return
             self._send(200, {"announcements": ANN})
+        elif self.path.startswith("/api/auth/0z/start"):
+            qs = urllib.parse.urlencode({
+                "client_id": "cid_test",
+                "redirect_uri": "http://127.0.0.1:%d/api/auth/0z/callback" % self.server.server_port,
+                "response_type": "code",
+                "scope": "openid profile email",
+                "state": "st123",
+                "code_challenge_method": "S256",
+                "code_challenge": "ch123",
+            })
+            loc = "http://127.0.0.1:%d/login/oauth/authorize?%s" % (OZ_PORT, qs)
+            self.send_response(303)
+            self.send_header("Location", loc)
+            self.send_header("Set-Cookie", "77625_0z_state=statecookie; HttpOnly; Path=/api/auth/0z")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path.startswith("/api/auth/0z/callback"):
+            c = self.headers.get("Cookie", "")
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if "77625_0z_state=statecookie" not in c or q.get("code") != ["ozcode999"] or q.get("state") != ["st123"]:
+                self._send(400, {"detail": "bad_0z_callback"})
+                return
+            self.send_response(303)
+            self.send_header("Location", "/#/dashboard")
+            self.send_header("Set-Cookie", "77625_0z_state=; Max-Age=0; Path=/api/auth/0z")
+            self.send_header("Set-Cookie", "session=0z_session_ok; HttpOnly; Path=/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif self.path.startswith("/api/auth/me"):
             u = self.who()
             s = STATE["accts"][u]
@@ -68,7 +100,11 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(n).decode("utf-8", "replace")
         if self.path.startswith("/api/auth/login"):
-            u = json.loads(body)["username"]
+            req_obj = json.loads(body)
+            u = req_obj["username"]
+            if u == "oz_only_user":
+                self._send(401, {"detail": "用户名或密码错误"})
+                return
             STATE["cur"] = u
             s = STATE["accts"].setdefault(u, {"redeemed": [], "login": 0, "checked": False,
                                              "checkin_calls": 0, "force_already_400": False})
@@ -94,6 +130,33 @@ class H(BaseHTTPRequestHandler):
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 port = srv.server_address[1]
+
+class OzH(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def _send(self, code, obj):
+        b = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        if self.path.startswith("/api/get-app-login"):
+            self._send(200, {"status": "ok", "data": {"name": "77625", "organization": "bbs"}})
+        else:
+            self._send(404, {})
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        obj = json.loads(self.rfile.read(n).decode("utf-8", "replace"))
+        if self.path.startswith("/api/login") and obj.get("username") == "oz_only_user" and obj.get("password") == "ozpass":
+            self._send(200, {"status": "ok", "data": "ozcode999"})
+        else:
+            self._send(200, {"status": "error", "msg": "invalid password"})
+
+oz_srv = ThreadingHTTPServer(("127.0.0.1", 0), OzH)
+threading.Thread(target=oz_srv.serve_forever, daemon=True).start()
+OZ_PORT = oz_srv.server_address[1]
 
 os.environ["REDEEM_BASE"] = "http://127.0.0.1:%d" % port
 os.environ["REDEEM_USER"] = "testuser"
@@ -219,5 +282,47 @@ finally:
     run_once._BrowserClient = orig_bc
     run_once._should_try_browser = orig_should
 
+# 第 7 次：0z OAuth 直连密码登录（REDEEM_AUTH2=0z 与 auto 401 自动回退）
+run_once.OZ_BASE = "http://127.0.0.1:%d" % OZ_PORT
+os.environ["REDEEM_USER2"] = "oz_only_user"
+os.environ["REDEEM_PASS2"] = "ozpass"
+os.environ["REDEEM_COOKIE2"] = ""
+os.environ["REDEEM_AUTH2"] = "0z"
+STATE["accts"]["testuser2"]["login"] = 0
+STATE["accts"]["testuser2"]["checked"] = False
+STATE["accts"]["testuser2"]["redeemed"] = []
+d7 = invoke()
+print("run7 (0z explicit):", json.dumps(d7, ensure_ascii=False))
+assert d7["accounts"][1]["login"] is True
+assert d7["accounts"][1]["auth"] == "0z"
+assert d7["accounts"][1]["checkin"]["ok"] is True
+assert STATE["accts"]["testuser2"]["redeemed"] == ["ABCDEFGH1234"]
+
+os.environ["REDEEM_AUTH2"] = "auto"
+STATE["accts"]["testuser2"]["login"] = 0
+STATE["accts"]["testuser2"]["redeemed"] = []
+d7b = invoke()
+print("run7b (0z auto fallback):", json.dumps(d7b, ensure_ascii=False))
+assert d7b["accounts"][1]["login"] is True
+assert d7b["accounts"][1]["auth"] == "0z_auto"
+assert STATE["accts"]["testuser2"]["redeemed"] == ["ABCDEFGH1234"]
+
+# 第 8 次：FlareSolverr _BrowserClient 模式下的 _login_0z_fs
+fs_bc = run_once._BrowserClient()
+fs_bc._fs_ua = "Mozilla/5.0 TestFS"
+fs_bc._fs_cookie_str = "cf_clearance=cfok"
+fs_bc.reset_session("")
+STATE["accts"]["testuser2"]["login"] = 0
+STATE["accts"]["testuser2"]["redeemed"] = []
+os.environ["REDEEM_AUTH2"] = "0z"
+d8 = run_once.run_account(run_once.load_accounts()[1], [(1, 300, ["ABCDEFGH1234"])], True, browser_client=fs_bc)
+print("run8 (fs 0z):", json.dumps(d8, ensure_ascii=False))
+assert d8["login"] is True
+assert d8["auth"] == "0z"
+assert fs_bc._fs_jar.get("session") == "0z_session_ok"
+assert "77625_0z_state" not in fs_bc._fs_jar
+assert STATE["accts"]["testuser2"]["redeemed"] == ["ABCDEFGH1234"]
+
+oz_srv.shutdown()
 srv.shutdown()
 print("ALL PASS")

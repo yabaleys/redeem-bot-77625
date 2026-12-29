@@ -55,15 +55,16 @@ cron-job.org  ──每分钟 POST──▶  GitHub workflow dispatch API  ─�
 
 脚本支持多账号，每个账号独立登录、独立签到、独立兑换同一批公告码。
 
-密码账号：`REDEEM_USER<n>`/`REDEEM_PASS<n>`；**0z OAuth 账号没有站点密码**，用 `REDEEM_USER<n>`/`REDEEM_COOKIE<n>`（从浏览器导出的会话 Cookie）代替，脚本带 Cookie 直接调接口，不再走密码登录。
+密码账号：`REDEEM_USER<n>`/`REDEEM_PASS<n>`；**0z OAuth 账号**直接填 `REDEEM_USER<n>`/`REDEEM_PASS<n>`（0z 平台账号密码）并设 `REDEEM_AUTH<n>=0z`（不设也会在站点登录 401 后自动回退到 0z OAuth），脚本会自动走 `/api/auth/0z/start` → `auth.0z.hk` 登录 → `/api/auth/0z/callback` 拿会话 Cookie，无需再人工续期导出 Cookie。仍向下兼容 `REDEEM_COOKIE<n>`。
 
 ```powershell
 # 1 号账号（密码）
 & "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER --repo yabaleys/redeem-bot-77625
 & "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS --repo yabaleys/redeem-bot-77625
-# 2 号账号（0z 登录，用 Cookie）
+# 2 号账号（0z 账号密码直连 OAuth）
 & "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_USER2 --repo yabaleys/redeem-bot-77625
-& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_COOKIE2 --repo yabaleys/redeem-bot-77625
+& "C:\Program Files\GitHub CLI\gh.exe" secret set REDEEM_PASS2 --repo yabaleys/redeem-bot-77625
+& "C:\Program Files\GitHub CLI\gh.exe" variable set REDEEM_AUTH2 --body "0z" --repo yabaleys/redeem-bot-77625
 ```
 
 每条输入后按提示输入对应值（屏幕不回显是正常的）。改完无需重启，下一次 dispatch 自动用新凭证。
