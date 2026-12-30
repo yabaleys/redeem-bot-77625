@@ -88,6 +88,14 @@ Cookie 是登录凭证、有有效期（站点会话通常几天到几十天）�
 & "C:\Program Files\GitHub CLI\gh.exe" run view <run-id> --repo yabaleys/redeem-bot-77625 --log
 ```
 
+## Cloudflare 挑战（2026-12-30 更新：默认引擎改为 chrome）
+
+- 2026-12-30 13:50Z 起站点 CF 挑战升级为交互式 Turnstile（页面标题 `请稍候…`，含 `challenges.cloudflare.com` 复选框），FlareSolverr 连续 `Error solving the challenge. Timeout after 90.0 seconds`，所有 run 403 `announcements_unavailable`，签到窗口直接空转。
+- 现默认 `BROWSER_ENGINE=chrome`：patchright + 真实 Chrome（`xvfb-run`），在 `_wait_cf` 里点 Turnstile 复选框，约 10–15 秒过盾，之后用页面内 `fetch` 走全部 API（TLS 指纹与 `cf_clearance` 同源）。
+- `workflow_dispatch` 新增输入 `browser_engine`（`chrome` / `flaresolverr` / `camoufox` / `nodriver`，留空=chrome）；只有显式选 flaresolverr 才启动 Docker。
+- `_BrowserClient.start()` 在 Linux 上主引擎失败会按序兜底 `chrome → camoufox`，每次尝试的 diag 快照进 `diag.tried`。
+- 实测：run `52799732524`（chrome，17:17Z）两账号签到成功，acct2（0z）`login_http 200, checkin ok, points 20000, credits 20312.0`；run `52803022981`（新默认，17:30Z）28 秒跑完，公告 200 正常早退。
+
 ## 安全设计（为什么不会被蜜罐封）
 
 - 站点公告 id=39「蜜罐来啦！」写明：3 分钟内领此码的账号立刻封禁。标题/正文含"蜜罐/封禁/3min/机器人"的公告直接跳过。

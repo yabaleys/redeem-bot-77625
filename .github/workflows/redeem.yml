@@ -90,6 +90,7 @@ jobs:
             python -m playwright install chrome
           fi
       - name: Start FlareSolverr
+        if: inputs.browser_engine == 'flaresolverr'
         run: |
           docker run -d --name flaresolverr --network host -e LOG_LEVEL=info ghcr.io/flaresolverr/flaresolverr:latest
           for i in $(seq 1 30); do
