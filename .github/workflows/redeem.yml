@@ -1,4 +1,4 @@
-name: 77625 auto redeem
+﻿name: 77625 auto redeem
 
 # GitHub 免费仓 schedule 最小粒度 5 分钟；脚本按 created_at 时间窗判定，
 # 晚几分钟跑不影响正确性，且天然避开"3 分钟内兑换封禁"的蜜罐。
@@ -16,7 +16,7 @@ on:
         required: false
         default: ""
       browser_engine:
-        description: "Override BROWSER_ENGINE: flaresolverr | chrome | camoufox | nodriver; blank = flaresolverr"
+        description: "Override BROWSER_ENGINE: flaresolverr | chrome | camoufox | nodriver; blank = chrome"
         required: false
         default: ""
 
