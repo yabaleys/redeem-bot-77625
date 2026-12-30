@@ -110,7 +110,8 @@ jobs:
           REDEEM_AUTH2: ${{ secrets.REDEEM_AUTH2 || vars.REDEEM_AUTH2 || '' }}
           REDEEM_COOKIE2: ${{ secrets.REDEEM_COOKIE2 }}
           PROXY_URL: ${{ secrets.PROXY_URL || (steps.cfg.outputs.use_mihomo == 'true' && 'http://127.0.0.1:7890' || '') }}
-          BROWSER_ENGINE: ${{ inputs.browser_engine || 'flaresolverr' }}
+          # chrome = patchright + 真实 Chrome（xvfb），能点击 Turnstile 复选框；FlareSolverr 无法解交互式 Turnstile
+          BROWSER_ENGINE: ${{ inputs.browser_engine || 'chrome' }}
           REDEEM_BASE: https://ly.77625.xyz
           REDEEM_DELAY: "190"
           REDEEM_WINDOW: "900"

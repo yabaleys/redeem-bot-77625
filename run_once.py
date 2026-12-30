@@ -627,35 +627,54 @@ class _BrowserClient:
             self._ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
         self._page = self._ctx.new_page()
 
-    def start(self, wait_sec=90):
-        px = parse_proxy(PROXY_URL)
-        pw_proxy = None
-        if px:
-            if px["scheme"] in ("socks5", "socks5h") and px["user"] is not None:
-                self._bridge = _Socks5HttpBridge(px)
-                pw_proxy = {"server": "http://127.0.0.1:%d" % self._bridge.port}
-            else:
-                pw_proxy = {"server": "%s://%s:%d" % (px["scheme"], px["host"], px["port"])}
-                if px["user"] is not None:
-                    pw_proxy["username"] = px["user"]
-                    pw_proxy["password"] = px["pass"] or ""
-
-        launched = False
-        want = BROWSER_ENGINE
-        if want == "flaresolverr":
-            return self._start_flaresolverr(wait_sec)
-        if want == "nodriver":
-            return self._start_nodriver(pw_proxy, wait_sec)
-        if want in ("auto", "camoufox") and sys.platform != "win32":
+    def _teardown_engine(self):
+        """切换引擎前：关掉上一个引擎的浏览器句柄并清空其状态（保留 socks5 桥）。"""
+        if self._nd_browser is not None:
             try:
-                self._launch_camoufox(pw_proxy)
-                launched = True
-            except ImportError:
-                if want == "camoufox":
-                    raise
-        if not launched:
-            self._launch_chromium(pw_proxy)
+                self._nd_browser.stop()
+            except Exception:
+                pass
+            try:
+                if self._nd_loop and not self._nd_loop.is_closed():
+                    self._nd_loop.close()
+            except Exception:
+                pass
+        try:
+            if self._browser:
+                self._browser.close()
+        except Exception:
+            pass
+        try:
+            if self._cm:
+                self._cm.__exit__(None, None, None)
+        except Exception:
+            pass
+        self._cm = None
+        self._p = None
+        self._browser = None
+        self._ctx = None
+        self._page = None
+        self._nd_loop = None
+        self._nd_browser = None
+        self._nd_tab = None
+        self._fs_ua = None
+        self._fs_cookie_str = ""
+        self._fs_session_cookies = ""
+        self._fs_jar = {}
+        self._cf_cookies = []
+        tried = self.diag.get("tried")
+        self.diag.clear()
+        self.diag.update({"engine": None, "titles": [], "cf_at": None, "final": None})
+        if tried:
+            self.diag["tried"] = tried
 
+    def _snapshot_attempt(self, result):
+        self.diag["result"] = result
+        tried = self.diag.get("tried") or []
+        tried.append({k: v for k, v in self.diag.items() if k != "tried"})
+        self.diag["tried"] = tried
+
+    def _wait_cf(self, wait_sec):
         try:
             self._page.goto(BASE + "/", wait_until="load", timeout=60000)
         except Exception as e:
@@ -734,6 +753,56 @@ class _BrowserClient:
         except Exception as e:
             self.diag["final"] = "probe-err %s" % str(e)[:60]
             return False
+
+    def start(self, wait_sec=90):
+        px = parse_proxy(PROXY_URL)
+        pw_proxy = None
+        if px:
+            if px["scheme"] in ("socks5", "socks5h") and px["user"] is not None:
+                self._bridge = _Socks5HttpBridge(px)
+                pw_proxy = {"server": "http://127.0.0.1:%d" % self._bridge.port}
+            else:
+                pw_proxy = {"server": "%s://%s:%d" % (px["scheme"], px["host"], px["port"])}
+                if px["user"] is not None:
+                    pw_proxy["username"] = px["user"]
+                    pw_proxy["password"] = px["pass"] or ""
+
+        want = BROWSER_ENGINE
+        engines = [want]
+        if sys.platform != "win32":
+            # 主引擎失败时按序兜底：chrome（patchright + 真实 Chrome，可点 Turnstile）→ camoufox
+            for e in ("chrome", "camoufox"):
+                if e not in engines:
+                    engines.append(e)
+        last_exc = None
+        for eng in engines:
+            self._teardown_engine()
+            try:
+                if eng == "flaresolverr":
+                    if self._start_flaresolverr(wait_sec):
+                        return True
+                elif eng == "nodriver":
+                    if self._start_nodriver(pw_proxy, wait_sec):
+                        return True
+                else:
+                    if eng in ("auto", "camoufox") and sys.platform != "win32":
+                        try:
+                            self._launch_camoufox(pw_proxy)
+                        except ImportError:
+                            if want == "camoufox":
+                                raise
+                            continue
+                    else:
+                        self._launch_chromium(pw_proxy)
+                    if self._wait_cf(wait_sec):
+                        return True
+                self._snapshot_attempt("failed")
+            except Exception as e:
+                last_exc = e
+                self._snapshot_attempt("error: " + str(e)[:100])
+        if last_exc is not None:
+            raise last_exc
+        return False
 
     def _start_flaresolverr(self, wait_sec):
         self.diag["engine"] = "flaresolverr"
