@@ -1429,10 +1429,18 @@ def main():
                             pass
 
         win = in_checkin_window(now)
-        if st != 200:
+        payload = None
+        if st == 200:
+            try:
+                payload = json.loads(body)
+            except Exception:
+                payload = None  # 维护期/风控页可能 200 返回 HTML 或空串
+        if st != 200 or not isinstance(payload, dict):
             skip_tag = "announcements_unavailable"
             if is_cf_challenge(st, body) and not PROXY_URL and os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
                 skip_tag = "announcements_unavailable_cf_needs_proxy"
+            if isinstance(body, str) and '"maintenance"' in body and "true" in body.lower():
+                skip_tag = "site_maintenance"
             dbg = dict(attempt_diag)
             if browser_client is not None:
                 dbg = browser_client.diag
@@ -1446,11 +1454,14 @@ def main():
                     result["accounts"].append(ares)
                     if result["checkin"] is None and ares["checkin"] is not None:
                         result["checkin"] = ares["checkin"]
-            result.update({"skipped": skip_tag, "status": st, "detail": body[:160], "diag": dbg})
+            detail = body[:160] if isinstance(body, str) else str(body)[:160]
+            if st == 200 and payload is None:
+                detail = "non-json: " + detail
+            result.update({"skipped": skip_tag, "status": st, "detail": detail, "diag": dbg})
             print(json.dumps(result, ensure_ascii=False))
             return
 
-        anns = (json.loads(body).get("announcements") or [])
+        anns = (payload.get("announcements") or [])
 
         targets = []
         for a in anns:
